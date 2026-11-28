@@ -83,6 +83,13 @@ $laptop = @{
     # 67 MB in all: the swings (5.7 -> 6.9 GB in 15 s) are the title-memory windows and other short-lived
     # copies. Upstream's 8 GB RAM profile values: windows let go sooner, fewer spare and dynamic slots.
     VICTORY_WINDOW_IDLE_MS           = '1500'
+    # Run 20261128-105352 (camera cuts / world loads): device removed at 6.9 GB shared, of which the
+    # title-memory windows alone held 5.4 GB (3,240 windows) while the squeeze ran 140 times: they were in
+    # use, not idle. Windows are cut on a 1 MiB grid, and root views keep whole 4 MiB cells, although what is
+    # read lies in about half of that (shadow.rs, window()/tails()). A 256 KiB grid and tails for root views
+    # make each window nearer to what is read. Back: -More @{VICTORY_WINDOW_KB='1024'; VICTORY_WINDOW_TAILS='0'}
+    VICTORY_WINDOW_KB                = '256'
+    VICTORY_WINDOW_TAILS             = '1'
     VICTORY_SEND_SPARE_MB            = '16'
     VICTORY_DYNAMIC_SLOTS            = '262144'
     # Run 8 died at 7.1 GB shared although the guard (85%) throttled textures from 6.3 GB: guard earlier,
