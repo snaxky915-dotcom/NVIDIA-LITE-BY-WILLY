@@ -10934,7 +10934,18 @@ impl<'a> Lower<'a> {
             // float format (the console converts by the view's format).
             // One channel goes into a view the program also counts in.
             let counter = *dmask == 1 && self.is_counter(src);
-            if *dmask != 0xF && !counter {
+            // The first one, two or three channels (dmask 1, 3, 7): the data
+            // VGPRs hold just those, and the stores of this kind seen (the
+            // console's native compute programs) go to views of that many
+            // channels; the channels after them are written as 0 (the view
+            // has none there). Any other mask is still refused.
+            let first = match *dmask {
+                0x1 => 1u8,
+                0x3 => 2,
+                0x7 => 3,
+                _ => 4,
+            };
+            if *dmask != 0xF && first == 4 && !counter {
                 return Err("an image store of some channels");
             }
             let iu = self.s.m.undef(self.s.t.i32);
@@ -10975,6 +10986,10 @@ impl<'a> Lower<'a> {
             }
             let mut vals = Vec::new();
             for k in 0..4u8 {
+                if k >= first {
+                    vals.push(self.s.m.f32(0));
+                    continue;
+                }
                 // d16: two f16 channels per VGPR, low half first.
                 let r = if *d16 { k / 2 } else { k };
                 let v = inst.read(Reg::V(reg + r)).ok_or("image store data")?;
