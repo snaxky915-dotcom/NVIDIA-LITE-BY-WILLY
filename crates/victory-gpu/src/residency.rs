@@ -84,7 +84,7 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
 /// whenever `admit_texture_pass` is true).
 pub(crate) fn allow_staging_growth(bake: bool) -> bool {
     let now = crate::host::coarse_ms();
-    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) {
+    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || (!bake && SHARED_CRITICAL.load(Ordering::Relaxed)) {
         return false;
     }
     has_growth_reserve(sample_commit(now), bake)
@@ -103,8 +103,58 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
     }
 }
 
+/// Whether the PC memory shared with the card is near the budget the system
+/// gives this process for it ([`shared_near_budget`]).
+static SHARED_CRITICAL: AtomicBool = AtomicBool::new(false);
+
+/// Shared-memory share of its budget, in percent, past which uploads are
+/// throttled as in a commit emergency (`VICTORY_SHARED_GUARD_PERCENT`, 85;
+/// 0: off). On a 16 GB laptop with a 6 GB card (runs of 2026-11-27 21:22 and
+/// 21:46) the device was removed, with the card idle and no TDR, both times
+/// right after shared use climbed to 6.8-7.1 GB of a 7.4 GB budget.
+fn shared_guard_percent() -> u64 {
+    static PERCENT: OnceLock<u64> = OnceLock::new();
+    *PERCENT.get_or_init(|| {
+        std::env::var("VICTORY_SHARED_GUARD_PERCENT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(85, |p| p.min(100))
+    })
+}
+
+/// Hysteresis: on past `percent` of the budget, off again below 10 points less.
+fn shared_near_budget(was: bool, used: u64, budget: u64, percent: u64) -> bool {
+    if percent == 0 || budget == 0 {
+        return false;
+    }
+    let on = budget / 100 * percent;
+    let off = budget / 100 * percent.saturating_sub(10);
+    if was { used >= off } else { used >= on }
+}
+
+fn refresh_shared() {
+    let Some([_, [budget, used, ..]]) = crate::host::host().and_then(|h| h.video_memory_groups()) else {
+        return;
+    };
+    let was = SHARED_CRITICAL.load(Ordering::Relaxed);
+    let now = shared_near_budget(was, used, budget, shared_guard_percent());
+    if now != was {
+        SHARED_CRITICAL.store(now, Ordering::Relaxed);
+        if now {
+            tracing::warn!(
+                shared_mib = used >> 20,
+                shared_budget_mib = budget >> 20,
+                "shared GPU memory near its budget: throttling uploads (VICTORY_SHARED_GUARD_PERCENT)"
+            );
+        } else {
+            tracing::warn!(shared_mib = used >> 20, shared_budget_mib = budget >> 20, "shared GPU memory back under its guard");
+        }
+    }
+}
+
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
+    refresh_shared();
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
@@ -143,7 +193,9 @@ pub(crate) fn pressured() -> bool {
 /// just failed with `E_OUTOFMEMORY`, requiring emergency throttling.
 pub(crate) fn critical_commit() -> bool {
     let now = crate::host::coarse_ms();
-    now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || sample_commit(now) < 1536 * MIB
+    now < RETRY_UPLOAD_AT.load(Ordering::Relaxed)
+        || SHARED_CRITICAL.load(Ordering::Relaxed)
+        || sample_commit(now) < 1536 * MIB
 }
 
 /// A soft per-frame admission limit. A single texture can cross it. The
@@ -185,6 +237,17 @@ mod tests {
         assert!(next_pressure(true, 6 * GIB, 5 * GIB));
         assert!(!next_pressure(true, 5 * GIB, 6 * GIB));
         assert!(!next_pressure(false, 4 * GIB, 5 * GIB));
+    }
+
+    #[test]
+    fn shared_guard_turns_on_at_its_percent_and_off_ten_points_lower() {
+        let budget = 7384 * MIB;
+        assert!(!shared_near_budget(false, 6000 * MIB, budget, 85));
+        assert!(shared_near_budget(false, 6400 * MIB, budget, 85));
+        assert!(shared_near_budget(true, 5800 * MIB, budget, 85));
+        assert!(!shared_near_budget(true, 5400 * MIB, budget, 85));
+        assert!(!shared_near_budget(false, budget, budget, 0));
+        assert!(!shared_near_budget(false, 1, 0, 85));
     }
 
     #[test]

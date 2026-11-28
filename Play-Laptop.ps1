@@ -31,7 +31,7 @@ if (-not $tdr -or $tdr -lt 10) { Write-Warning 'TdrDelay sin subir: un frame lar
 
 $env:VICTORY_GAME_DIR = $GameDir
 # Warnings plus the per-second frame-rate line (INFO in victory_gpu::host).
-if (-not $env:VICTORY_LOG) { $env:VICTORY_LOG = 'warn,victory_gpu::host=info' }
+if (-not $env:VICTORY_LOG) { $env:VICTORY_LOG = 'warn,victory_gpu::host=info,victory_loader::console_insn=info' }
 # Laptop profile, over the launcher's own defaults (each still overridable with -More).
 # 0.4 of 1080p = 768x432 3D scene: less GPU time per frame and smaller render targets (1.36 GB at 0.5).
 # Run 6 (21:46): ~11-12 fps in the cell with the card 93% busy (~80 ms of GPU work a frame) and the CPU
@@ -45,7 +45,9 @@ $laptop = @{
     # Run 5 (21:40): with 800 MB of buffers on the card, 75% + 1400 MB kept for targets left the texture
     # queue "no room" at 3.7 of 5.15 GB used (3,040 textures waiting: untextured models). The targets
     # measure ~940 MB, so keep 1000 and let textures fill to 88%.
-    VICTORY_TEXTURE_ROOM_PERCENT     = '88'
+    # Run 6 (21:46) at 88% died like run 3: the card sat at 4.8 of 5.15 GB, shared memory climbed to
+    # 7.1 of its 7.4 GB budget in a cutscene and the device was removed (no TDR). 80% keeps ~4.4 GB.
+    VICTORY_TEXTURE_ROOM_PERCENT     = '80'
     VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1000'
     VICTORY_TEXTURE_STAGE_MB         = '128'
     # Run 4 (21:32): the card held only 3.65 of its 5.15 GB while 4.6 GB sat in shared (PC) memory and the
