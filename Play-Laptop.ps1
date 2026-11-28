@@ -57,7 +57,7 @@ $laptop = @{
     # Haze / washed-out bloom / floating light blobs: the 4GB launcher scatters 2x the light in the air and
     # lets the ambient stand-in feed on itself. 1x air and a single bounce.
     VICTORY_AMBIENT_AIR              = '0.35'
-    VICTORY_AMBIENT_ONCE             = '1'
+    VICTORY_AMBIENT_ONCE             = '0'  # run 10 (00:13): walls black with one bounce; the stand-in's light bounces again
     # Run 7 video (22:05): still a white veil in the restaurant and "Nine months ago", and a grey wash
     # everywhere. AIR above caps the fog the sky-lit probes put in rooms (1.0 was still a veil). The 4GB
     # launcher also lifts every shadow in the final picture (SHADOW_LIFT 1.2) and boosts the ambient
