@@ -105,6 +105,62 @@ pub(crate) struct Shadow {
     /// and the bytes from the buffer's first byte to `start` (the heap
     /// begins on a 64 KiB line; a title buffer need not).
     place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
+    /// The bytes of the PC's memory shared with the card this copy holds,
+    /// and of which kind ([`SharedKind`]): counted in [`SHARED_COPIES`]
+    /// from [`Shadow::in_shared`] until it is dropped.
+    shared: (SharedKind, u64),
+}
+
+/// What a host copy in the PC's memory shared with the card is of
+/// ([`shared_copies`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SharedKind {
+    /// Title memory outside buffers ([`loose`]).
+    Window = 0,
+    /// A title buffer.
+    Buffer = 1,
+    /// Memory shaders find by address ([`by_address`]).
+    ByAddress = 2,
+    /// A buffer view's own bytes ([`exact`]).
+    Exact = 3,
+}
+
+/// Host copies alive in the PC's memory shared with the card, by
+/// [`SharedKind`]: a count and bytes each. With `VICTORY_CARD_STEPS=2` most
+/// of what the system counts as the card's shared memory is these
+/// (the device was removed at 6.3 to 6.9 GB of it in the café cutscene,
+/// run 20261128-012413, with nothing held by lists' uploads).
+static SHARED_COPIES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+/// Windows of title memory outside buffers made in the PC's memory shared
+/// with the card since the start, and their bytes ([`loose`]). With
+/// [`LET_GO`] (those let go when idle) the difference is what is alive; the
+/// two growing together is windows made again after they were let go.
+static WINDOWS_MADE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether windows are let go after two idle frames past the shared-memory
+/// guard ([`let_go_idle`]; `VICTORY_WINDOW_SQUEEZE=0`: never).
+fn squeeze() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_SQUEEZE").is_none_or(|v| v != "0"))
+}
+
+/// Sweeps that let windows go after two idle frames ([`squeeze`]).
+pub(crate) static SQUEEZES: AtomicU64 = AtomicU64::new(0);
+
+/// For the vram line: [`SHARED_COPIES`] (windows, title buffers, memory by
+/// address, views' own bytes: a count and bytes each), then windows made and
+/// their bytes, then windows let go and their bytes, since the start.
+pub(crate) fn shared_copies() -> [u64; 12] {
+    let mut out = [0u64; 12];
+    for (i, n) in SHARED_COPIES.iter().enumerate() {
+        out[i] = n.load(Ordering::Relaxed);
+    }
+    out[8] = WINDOWS_MADE[0].load(Ordering::Relaxed);
+    out[9] = WINDOWS_MADE[1].load(Ordering::Relaxed);
+    out[10] = LET_GO[0].load(Ordering::Relaxed);
+    out[11] = LET_GO[1].load(Ordering::Relaxed);
+    out
 }
 
 /// CPU-side backing for a copy whose shader-visible buffer lives in local VRAM
@@ -2580,6 +2636,10 @@ impl Drop for Shadow {
         }
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         LIVE[1].fetch_sub(self.len, Ordering::Relaxed);
+        if let (kind, bytes @ 1..) = self.shared {
+            SHARED_COPIES[2 * kind as usize].fetch_sub(1, Ordering::Relaxed);
+            SHARED_COPIES[2 * kind as usize + 1].fetch_sub(bytes, Ordering::Relaxed);
+        }
         if self.kept.get_mut().unwrap_or_else(|e| e.into_inner()).1 {
             KEPT_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
@@ -2923,11 +2983,26 @@ pub(crate) fn let_go_idle() {
         {
             idle_ms = idle_ms.min(2_000);
         }
+        // Past the shared-memory guard (`VICTORY_SHARED_GUARD_PERCENT`): every
+        // window nothing holds and nothing asked for in the last two frames
+        // goes now, not after seconds. The device was removed at 6.9 to 7.1 GB
+        // of a 7.4 GB budget in the café cutscene (runs 20261128-001358,
+        // -012413, -014335) while the guard throttled textures and the
+        // windows' copies swung by a gigabyte in seconds. A window let go is
+        // copied again at its next ask (CPU time, not a wrong picture).
+        // `VICTORY_WINDOW_SQUEEZE=0`: as before.
+        let frames = if crate::residency::shared_critical() && squeeze() {
+            idle_ms = 0;
+            SQUEEZES.fetch_add(1, Ordering::Relaxed);
+            2
+        } else {
+            IDLE_FRAMES
+        };
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
                 Arc::strong_count(s) == 1
-                    && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
+                    && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, frames)
                     && crate::host::references(&s.buffer) == 1
             })
             .map(|(key, _)| *key)
@@ -3100,7 +3175,19 @@ impl Shadow {
             wc: AtomicU8::new(0),
             mapped: false,
             place: None,
+            shared: (SharedKind::Buffer, 0),
         }
+    }
+
+    /// The copy holds `bytes` of the PC's memory shared with the card, of
+    /// `kind` ([`SHARED_COPIES`]). Once, before it is shared.
+    fn in_shared(&mut self, kind: SharedKind, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        self.shared = (kind, bytes);
+        SHARED_COPIES[2 * kind as usize].fetch_add(1, Ordering::Relaxed);
+        SHARED_COPIES[2 * kind as usize + 1].fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// `[address, address + len)` cut to the buffer, as offsets in the copy.
@@ -5130,7 +5217,9 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // Place card buffers with plain host-heap CPU backing when
         // `VICTORY_SEND_OWN` is on, keeping their CPU copies out of WDDM
         // `NON_LOCAL` Shared GPU memory (ported from RAZDA4A-XEN 76b58130).
-        let (buffer, data, card) = if card_cpu_heap_ok()
+        // (The last: the bytes of the PC's memory shared with the card the
+        // copy holds.)
+        let (buffer, data, card, shared) = if card_cpu_heap_ok()
             && let Some(on_card) = card_for(size)
         {
             crate::host::name(&on_card, || format!("title buffer {:#x}+{len:#x} on the card", key.0));
@@ -5150,7 +5239,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                 touched: Default::default(),
                 size,
             };
-            (on_card, data, Some(card))
+            (on_card, data, Some(card), 0)
         } else {
             let (buffer, data) = host()?.shared_buffer(size)?;
             crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0));
@@ -5170,9 +5259,9 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                         touched: Default::default(),
                         size,
                     };
-                    (on_card, data, Some(card))
+                    (on_card, data, Some(card), size)
                 }
-                None => (buffer, data, None),
+                None => (buffer, data, None, size),
             }
         };
         // SAFETY: a live buffer.
@@ -5192,6 +5281,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         }
         let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
         shadow.card = card;
+        shadow.in_shared(SharedKind::Buffer, shared);
         let shadow = Arc::new(shadow);
         if shadow.card.is_some() {
             CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
@@ -5372,20 +5462,21 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         mb.unwrap_or(4096) << 20
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
-    let (buffer, data, cpu) = if card_cpu_heap_ok() {
+    // (The last: the bytes of the PC's memory shared with the card it holds.)
+    let (buffer, data, cpu, shared) = if card_cpu_heap_ok() {
         let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
             host.uav_buffer(len)
         } else {
             None
         };
-        let buffer = match on_card {
-            Some(buffer) => buffer,
-            None => host.shared_buffer(len)?.0,
+        let (buffer, shared) = match on_card {
+            Some(buffer) => (buffer, 0),
+            None => (host.shared_buffer(len)?.0, len),
         };
         let alloc_len = (len as usize).max(64).next_multiple_of(64);
         let mut heap = vec![0u8; alloc_len].into_boxed_slice();
         let data = heap.as_mut_ptr();
-        (buffer, data, CardCpu::Cpu(heap))
+        (buffer, data, CardCpu::Cpu(heap), shared)
     } else {
         let (staging, data) = host.shared_buffer(len)?;
         let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
@@ -5393,12 +5484,12 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         } else {
             None
         };
-        let buffer = match on_card {
-            Some(buffer) => buffer,
-            None => host.shared_buffer(len)?.0,
+        let (buffer, shared) = match on_card {
+            Some(buffer) => (buffer, len),
+            None => (host.shared_buffer(len)?.0, 2 * len),
         };
         crate::host::name(&staging, || format!("title memory {start:#x}+{len:#x} by address, the CPU's side"));
-        (buffer, data, CardCpu::Gpu(staging))
+        (buffer, data, CardCpu::Gpu(staging), shared)
     };
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x} by address"));
     // (Counted down with the windows' on the card when it goes.)
@@ -5407,6 +5498,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
+    shadow.in_shared(SharedKind::ByAddress, shared);
     shadow.changes_only.store(true, Ordering::Relaxed);
     shadow.card = Some(Card {
         cpu,
@@ -5519,6 +5611,11 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.card = card;
+    // (Its own buffer, or its CPU's side with one on the card: in the PC's
+    // memory shared with the card either way.)
+    shadow.in_shared(SharedKind::Window, len);
+    WINDOWS_MADE[0].fetch_add(1, Ordering::Relaxed);
+    WINDOWS_MADE[1].fetch_add(len, Ordering::Relaxed);
     let shadow = Arc::new(shadow);
     if shadow.card.is_some() {
         CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
@@ -5583,7 +5680,9 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
     crate::host::name(&buffer, || format!("title view {address:#x}+{len:#x}"));
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-    let shadow = Arc::new(Shadow::new(buffer, data, gpu, address, len));
+    let mut shadow = Shadow::new(buffer, data, gpu, address, len);
+    shadow.in_shared(SharedKind::Exact, len.next_multiple_of(256));
+    let shadow = Arc::new(shadow);
     map.insert((address, len), (shadow.clone(), now));
     EXACT_STATS[1].fetch_add(1, Ordering::Relaxed);
     OWN_MADE.fetch_add(1, Ordering::Relaxed);

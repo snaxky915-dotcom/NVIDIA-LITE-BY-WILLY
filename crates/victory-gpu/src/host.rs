@@ -471,7 +471,11 @@ fn sweep() {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
-    if now < last + 1000
+    // Four times a second past the shared-memory guard: in the café cutscene
+    // shared use climbed a gigabyte in seconds, faster than one look a second
+    // let windows go (`crate::shadow::let_go_idle`).
+    let period = if crate::residency::shared_critical() { 250 } else { 1000 };
+    if now < last + period
         || LAST
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
@@ -871,6 +875,12 @@ pub(crate) static MADE: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::
 /// (texture data copied from buffers, scratch too big for a chunk) and
 /// their bytes.
 pub(crate) static ALIVE: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// The bytes of the two buffers in the PC's memory that what shaders wrote
+/// to copies in the card's memory is fetched into: the relay's
+/// (`RelayFetch`) and the compare's (`CardWork`). Each only grows, to the
+/// largest fetch so far rounded up to 16 MiB, and is never made smaller.
+pub(crate) static FETCH_HELD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// About host lists, for the memory line: lists made by the host since the
 /// start; preludes made (a list's second allocator and list, made when it
@@ -4870,6 +4880,7 @@ impl Host {
         if f.buffer.as_ref().is_none_or(|b| b.2 < total) {
             let size = total.next_multiple_of(16 << 20);
             f.buffer = self.shared_buffer(size).map(|(buffer, data)| (buffer, data as usize, size));
+            FETCH_HELD[0].store(f.buffer.as_ref().map_or(0, |b| b.2), Ordering::Relaxed);
         }
         let Some((buffer, data, _)) = f.buffer.clone() else {
             fail(format_args!("no memory to fetch what shaders wrote to the card's memory ({total} bytes, VICTORY_RELAY=1)"));
@@ -5188,6 +5199,7 @@ impl Host {
             if work.fetched.as_ref().is_none_or(|f| f.2 < total) {
                 let size = total.next_multiple_of(16 << 20);
                 work.fetched = self.shared_buffer(size).map(|(buffer, data)| (buffer, data as usize, size));
+                FETCH_HELD[1].store(work.fetched.as_ref().map_or(0, |b| b.2), Ordering::Relaxed);
             }
             let Some((fetched, data, _)) = &work.fetched else {
                 fail(format_args!("no memory to fetch what shaders wrote to the card's memory ({total} bytes)"));

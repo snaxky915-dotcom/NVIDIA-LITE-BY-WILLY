@@ -2246,6 +2246,11 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
     // from the one zero buffer on the card, and with an upload of their own.
     let zero_fill_mb = crate::texture::ZEROS[1].load(Relaxed) >> 20;
     let zero_upload_mb = crate::texture::ZEROS[3].load(Relaxed) >> 20;
+    // Host copies in the PC's memory shared with the card, by kind, and the
+    // windows made and let go since the start (`crate::shadow::shared_copies`).
+    let sc = crate::shadow::shared_copies();
+    let fetch_mb = (crate::host::FETCH_HELD[0].load(Relaxed) + crate::host::FETCH_HELD[1].load(Relaxed)) >> 20;
+    let squeezes = crate::shadow::SQUEEZES.load(Relaxed);
     let swept_n = TARGETS_SWEPT[0].load(Relaxed);
     let swept_mb = TARGETS_SWEPT[1].load(Relaxed) >> 20;
     tracing::warn!(
@@ -2265,6 +2270,15 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
         staging_mb,
         zero_fill_mb,
         zero_upload_mb,
+        win_n = sc[0],
+        win_mb = sc[1] >> 20,
+        buf_shared_mb = sc[3] >> 20,
+        byaddr_mb = sc[5] >> 20,
+        exact_mb = sc[7] >> 20,
+        win_made_mb = sc[9] >> 20,
+        win_gone_mb = sc[11] >> 20,
+        fetch_mb,
+        squeezes,
         targets_swept_n = swept_n,
         targets_swept_mb = swept_mb,
         "vram breakdown (VICTORY_VRAM_STATS=1)"
