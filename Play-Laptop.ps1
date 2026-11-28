@@ -34,10 +34,9 @@ $env:VICTORY_GAME_DIR = $GameDir
 if (-not $env:VICTORY_LOG) { $env:VICTORY_LOG = 'warn,victory_gpu::host=info,victory_loader::console_insn=info' }
 # Laptop profile, over the launcher's own defaults (each still overridable with -More).
 # 0.4 of 1080p = 768x432 3D scene: less GPU time per frame and smaller render targets (1.36 GB at 0.5).
-# Run 6 (21:46): ~11-12 fps in the cell with the card 93% busy (~80 ms of GPU work a frame) and the CPU
-# preparing ~72 ms: both near the limit. 1/3 of 1080p = 640x360, 31% fewer pixels than 0.4 (a scale the
-# title's FSR also has a constant for).
-if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = $(if ($Mode -eq 'calidad') { '0.45' } else { '0.3333333' }) }
+# Measured: 1/3 (run 7, 22:02) gave the same 11-12 fps and 94-100% busy card as 0.4 (run 6) in the same
+# cell, so the GPU time is not pixels: 0.4 stays.
+if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = $(if ($Mode -eq 'calidad') { '0.5' } else { '0.4' }) }
 # 6 GB card (5.15 GB budget): run 3 had 4.78 GB on the card and 6.8 GB spilled to shared memory with the
 # launcher's 94% texture room, so frames stalled on PCIe reads. Keep textures to 75% and reserve what the
 # render targets measured (~1.07 GB) plus headroom.
@@ -51,21 +50,20 @@ $laptop = @{
     VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1000'
     VICTORY_TEXTURE_STAGE_MB         = '128'
     # Run 4 (21:32): the card held only 3.65 of its 5.15 GB while 4.6 GB sat in shared (PC) memory and the
-    # GPU was 99% busy, i.e. waiting on PCIe reads. 768 MB of title buffers on the card instead of 256.
-    VICTORY_CARD_BUFFERS_MB          = '768'
+    # GPU was 99% busy, i.e. waiting on PCIe reads. 768 MB of title buffers on the card took the cell from
+    # ~6 to ~11 fps (run 6). Run 7: still 4.5 GB shared and the card busy regardless of resolution, with
+    # buffers capped at 791 MB: 1280 MB. The 80% room above counts them, so textures make way.
+    VICTORY_CARD_BUFFERS_MB          = '1280'
     # Haze / washed-out bloom / floating light blobs: the 4GB launcher scatters 2x the light in the air and
     # lets the ambient stand-in feed on itself. 1x air and a single bounce.
     VICTORY_AMBIENT_AIR              = '1.0'
     VICTORY_AMBIENT_ONCE             = '1'
 }
 if ($Mode -eq 'calidad') {
-    # Sharper textures and a 864x486 scene; uses the VRAM headroom above. Slower than the default.
+    # Sharper textures and a 960x540 scene. Textures compete with the buffers above for VRAM.
     $laptop.VICTORY_TEXTURE_MAX_DIM = '1024'
     $laptop.VICTORY_TEXTURE_MAX_DIM_AUX = '512'
 }
-# The driver re-optimises cached shaders on background threads for minutes after start; those threads
-# compete with the game for the laptop's cores (project measurement: frames 15-20% faster once they stopped).
-if (-not $env:VICTORY_D3D12_BACKGROUND) { $env:VICTORY_D3D12_BACKGROUND = '0' }
 foreach ($k in $laptop.Keys) { if (-not (Test-Path "Env:$k")) { Set-Item "Env:$k" $laptop[$k] } }
 foreach ($k in $More.Keys) { Set-Item "Env:$k" $More[$k] }
 
