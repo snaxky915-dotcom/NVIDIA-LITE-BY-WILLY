@@ -34,7 +34,10 @@ $env:VICTORY_GAME_DIR = $GameDir
 if (-not $env:VICTORY_LOG) { $env:VICTORY_LOG = 'warn,victory_gpu::host=info' }
 # Laptop profile, over the launcher's own defaults (each still overridable with -More).
 # 0.4 of 1080p = 768x432 3D scene: less GPU time per frame and smaller render targets (1.36 GB at 0.5).
-if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = '0.4' }
+# Run 6 (21:46): ~11-12 fps in the cell with the card 93% busy (~80 ms of GPU work a frame) and the CPU
+# preparing ~72 ms: both near the limit. 1/3 of 1080p = 640x360, 31% fewer pixels than 0.4 (a scale the
+# title's FSR also has a constant for).
+if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = $(if ($Mode -eq 'calidad') { '0.45' } else { '0.3333333' }) }
 # 6 GB card (5.15 GB budget): run 3 had 4.78 GB on the card and 6.8 GB spilled to shared memory with the
 # launcher's 94% texture room, so frames stalled on PCIe reads. Keep textures to 75% and reserve what the
 # render targets measured (~1.07 GB) plus headroom.
@@ -57,8 +60,10 @@ if ($Mode -eq 'calidad') {
     # Sharper textures and a 864x486 scene; uses the VRAM headroom above. Slower than the default.
     $laptop.VICTORY_TEXTURE_MAX_DIM = '1024'
     $laptop.VICTORY_TEXTURE_MAX_DIM_AUX = '512'
-    if (-not $env:VICTORY_RENDER_SCALE -or $env:VICTORY_RENDER_SCALE -eq '0.4') { $env:VICTORY_RENDER_SCALE = '0.45' }
 }
+# The driver re-optimises cached shaders on background threads for minutes after start; those threads
+# compete with the game for the laptop's cores (project measurement: frames 15-20% faster once they stopped).
+if (-not $env:VICTORY_D3D12_BACKGROUND) { $env:VICTORY_D3D12_BACKGROUND = '0' }
 foreach ($k in $laptop.Keys) { if (-not (Test-Path "Env:$k")) { Set-Item "Env:$k" $laptop[$k] } }
 foreach ($k in $More.Keys) { Set-Item "Env:$k" $More[$k] }
 
