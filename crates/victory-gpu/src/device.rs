@@ -388,6 +388,39 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         let first = description
             .as_ref()
             .and_then(|w| words(w[0] as usize));
+        // `VICTORY_PIPELINE_X_DUMP=1`: for the first calls, every (pointer,
+        // size) pair of the description whose size looks like a blob, with
+        // its first 32 bytes, so the layout can be read off.
+        #[cfg(windows)]
+        if calls <= 4 && std::env::var_os("VICTORY_PIPELINE_X_DUMP").is_some_and(|v| v == "1") {
+            let more = |at: usize| -> Option<Vec<u64>> {
+                let mut bytes = [0u8; 512];
+                (at != 0 && crate::host::read_into(at as *const u8, &mut bytes)).then(|| {
+                    bytes.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect()
+                })
+            };
+            if let Some(w) = more(desc as usize) {
+                tracing::warn!(slot = format_args!("{:#x}", SLOT), calls, words = format_args!("{w:x?}"), "pipeline X: 64 description words");
+                for (i, pair) in w.windows(2).enumerate() {
+                    let (p, n) = (pair[0], pair[1]);
+                    if p > 0x10000 && (4..=(64 << 20)).contains(&n) {
+                        let mut head = [0u8; 32];
+                        if crate::host::read_into(p as *const u8, &mut head) {
+                            let text: String = head.iter().map(|&b| if b.is_ascii_graphic() { b as char } else { '.' }).collect();
+                            tracing::warn!(
+                                slot = format_args!("{:#x}", SLOT),
+                                calls,
+                                word = i,
+                                size = n,
+                                head = format_args!("{head:02x?}"),
+                                text,
+                                "pipeline X: blob"
+                            );
+                        }
+                    }
+                }
+            }
+        }
         tracing::warn!(
             slot = format_args!("{:#x}", SLOT),
             calls,

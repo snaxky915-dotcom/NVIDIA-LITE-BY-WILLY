@@ -56,8 +56,15 @@ $laptop = @{
     VICTORY_CARD_BUFFERS_MB          = '1280'
     # Haze / washed-out bloom / floating light blobs: the 4GB launcher scatters 2x the light in the air and
     # lets the ambient stand-in feed on itself. 1x air and a single bounce.
-    VICTORY_AMBIENT_AIR              = '1.0'
+    VICTORY_AMBIENT_AIR              = '0.35'
     VICTORY_AMBIENT_ONCE             = '1'
+    # Run 7 video (22:05): still a white veil in the restaurant and "Nine months ago", and a grey wash
+    # everywhere. AIR above caps the fog the sky-lit probes put in rooms (1.0 was still a veil). The 4GB
+    # launcher also lifts every shadow in the final picture (SHADOW_LIFT 1.2) and boosts the ambient
+    # estimate 1.4x with a 1.2 floor: 0.5 lift, the estimate as is, a 0.8 floor so the cell stays readable.
+    VICTORY_SHADOW_LIFT              = '0.5'
+    VICTORY_AMBIENT                  = '1.0'
+    VICTORY_AMBIENT_FLOOR            = '0.8'
 }
 if ($Mode -eq 'calidad') {
     # Sharper textures and a 960x540 scene. Textures compete with the buffers above for VRAM.
