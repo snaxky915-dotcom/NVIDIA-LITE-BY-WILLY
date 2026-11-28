@@ -916,7 +916,14 @@ extern "system" fn present(
         crate::host::settle_for_present();
     } else if crate::host::late() {
         // The present is sent ahead too: what waits for a value a flight
-        // will write runs behind that flight, and nothing is settled here.
+        // will write runs behind that flight, and nothing is settled here,
+        // unless the PC memory shared with the card is near its budget: then
+        // the flights are settled, so that the upload memory they hold is
+        // given back before the next frame makes more (two laptop runs lost
+        // the device at 7.1 of 7.4 GB while texture uploads were throttled).
+        if crate::residency::shared_critical() {
+            crate::host::settle_for_present();
+        }
         release_held(false);
     }
     // shortcut: what a queue still holds at a present runs now, whatever

@@ -132,6 +132,11 @@ fn shared_near_budget(was: bool, used: u64, budget: u64, percent: u64) -> bool {
     if was { used >= off } else { used >= on }
 }
 
+/// Whether shared memory is past its guard ([`shared_near_budget`]).
+pub(crate) fn shared_critical() -> bool {
+    SHARED_CRITICAL.load(Ordering::Relaxed)
+}
+
 fn refresh_shared() {
     let Some([_, [budget, used, ..]]) = crate::host::host().and_then(|h| h.video_memory_groups()) else {
         return;
