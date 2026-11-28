@@ -530,6 +530,14 @@ pub const X_GRAPHICS_RECORDS: usize = 0x10;
 /// `param0..param{n-1}`; attribute i is parameter i.
 pub const X_PACKET_PARAMS: usize = 0x5c;
 
+/// The root slot of the layer's own table of vertex buffer descriptors for a
+/// 0x1c8 vertex program (past any slot of a title's root signature).
+pub const X_VERTEX_TABLE_SLOT: u8 = 0xF0;
+/// The first shader register of that table's buffers.
+pub const X_VERTEX_REGISTER: u32 = 200;
+/// Vertex buffers in the table.
+pub const X_VERTEX_BUFFERS: u32 = 8;
+
 /// A vertex or pixel program of the console's own graphics pipelines (device
 /// method 0x1c8): its GFX10 code and its program metadata, both as the
 /// pipeline's record points to them. The root layout and the resources it
@@ -552,7 +560,34 @@ pub fn x_graphics_program(stage: HwStage, code: &[u8], meta: &[u8], wave64: bool
     if code.is_empty() || !code.len().is_multiple_of(4) {
         return Err(Malformed("console graphics program code size"));
     }
-    let (layout, used) = x_records(meta, X_GRAPHICS_RECORDS)?;
+    let (mut layout, mut used) = x_records(meta, X_GRAPHICS_RECORDS)?;
+    if stage == HwStage::Vs {
+        // The vertex program loads its vertices itself: the buffer
+        // descriptors of a table whose address arrives in s[0:1] (16 bytes
+        // a buffer, slot n at 16n), no root parameter of the title's. A
+        // table of the layer's own, at root slot [`X_VERTEX_TABLE_SLOT`],
+        // registers t[`X_VERTEX_REGISTER`] on.
+        layout.push(RootParam {
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            sgprs: 2,
+            base_register: X_VERTEX_REGISTER,
+            user_data: 0,
+            slot: X_VERTEX_TABLE_SLOT,
+        });
+        for n in 0..X_VERTEX_BUFFERS {
+            used.push(UsedResource {
+                kind: ResourceType::Srv,
+                root: RootType::Table,
+                table_offset_dwords: 4 * n,
+                lower_bound: X_VERTEX_REGISTER + n,
+                stride: 0,
+                dwords: 4,
+                user_data: 0,
+                slot: X_VERTEX_TABLE_SLOT,
+            });
+        }
+    }
     Ok(NativeProgram { stage, wave64, vgprs: 256, layout, used, io: StageIo::None, code: code.to_vec() })
 }
 
@@ -1015,6 +1050,29 @@ mod tests {
             layouts += 1;
         }
         eprintln!("{layouts} console input layouts read");
+        // How far the translator's stages take each program, by what stops it.
+        let mut stops: std::collections::BTreeMap<String, u32> = Default::default();
+        for call in 1..=32 {
+            let blob = |w: u32| std::fs::read(dir.join(format!("1c8-{call}-w{w}.bin"))).ok();
+            for (stage, code, meta) in [(HwStage::Ps, 5, 7), (HwStage::Vs, 9, 11)] {
+                let (Some(code), Some(meta)) = (blob(code), blob(meta)) else {
+                    continue;
+                };
+                let native = x_graphics_program(stage, &code, &meta, false).unwrap();
+                let stop = (|| -> Result<(), ShaderError> {
+                    let p = crate::spill::build(&native)?;
+                    let st = crate::structure::structure(&p);
+                    crate::resource::track(&p, &native.layout, native.stage, st.as_ref().ok())?;
+                    st?;
+                    Ok(())
+                })();
+                let key = format!("{stage:?}: {}", stop.map_or_else(|e| e.to_string(), |()| "through resources".into()));
+                *stops.entry(key).or_default() += 1;
+            }
+        }
+        for (k, n) in &stops {
+            eprintln!("{n:3} {k}");
+        }
         // What the vertex program exports as parameters and the pixel
         // program interpolates, against two words of the register packet.
         use crate::gfx10::{Fields, Operand};

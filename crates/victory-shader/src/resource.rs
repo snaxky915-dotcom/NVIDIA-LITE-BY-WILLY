@@ -976,6 +976,14 @@ impl<'a> Tracer<'a> {
             .param_of(reg)
             .ok_or("an address not from a root parameter")?;
         let high = match self.layout[param].root {
+            // A table whose whole 64-bit address arrives in two SGPRs (the
+            // vertex buffer table of the console's own graphics pipelines:
+            // `native::X_VERTEX_TABLE_SLOT`).
+            RootType::Table if self.layout[param].sgprs == 2 => {
+                let high = Reg::S(self.stage.user_sgpr(self.layout[param].user_data) + 1);
+                let input = self.p.inputs.iter().find(|i| i.0 == high);
+                Some(input.ok_or("a 64-bit table address without its high half")?.1)
+            }
             RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap => None,
             RootType::Descriptor => {
                 let high = Reg::S(self.stage.user_sgpr(self.layout[param].user_data) + 1);
@@ -1005,6 +1013,12 @@ impl<'a> Tracer<'a> {
         hi == want
             || matches!(hi, Term::Value(v) if self.sop2(v, &["s_addc_u32"]).is_some_and(
                 |(_, [a, b])| a == want && b == Term::Const(0) || b == want && a == Term::Const(0)
+            ))
+            // The low bits of the high half kept (`s_bfe_u32 hi, high, n << 16`:
+            // a 40-bit address, its flags above cleared), for a high half that
+            // is a register's own.
+            || high.is_some() && matches!(hi, Term::Value(v) if self.sop2(v, &["s_bfe_u32"]).is_some_and(
+                |(_, [a, b])| a == want && matches!(b, Term::Const(k) if k & 0x1F == 0 && (k >> 16 & 0x7F) >= 8)
             ))
     }
 
