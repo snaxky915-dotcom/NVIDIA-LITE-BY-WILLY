@@ -369,6 +369,30 @@ pub(crate) extern "system" fn unknown_pipeline<const SLOT: usize>(
         // SAFETY: the title's out pointer (a local of its own).
         unsafe { *out = std::ptr::null() };
     }
+    // `VICTORY_PIPELINE_X_SAVE=<dir>`: the first 32 calls' descriptions (512
+    // bytes) and every blob a (pointer, size) pair of their first 48 words
+    // names, as files `<slot>-<call>-desc.bin` and `<slot>-<call>-w<word>.bin`.
+    #[cfg(windows)]
+    if calls <= 32
+        && let Some(dir) = std::env::var_os("VICTORY_PIPELINE_X_SAVE")
+    {
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut head = [0u8; 512];
+        if !desc.is_null() && crate::host::read_into(desc, &mut head) {
+            let _ = std::fs::write(dir.join(format!("{SLOT:x}-{calls}-desc.bin")), head);
+            let w: Vec<u64> = head.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+            for i in 0..47 {
+                let (p, n) = (w[i], w[i + 1]);
+                if p > 0x10000 && (4..=(4 << 20)).contains(&n) {
+                    let mut blob = vec![0u8; n as usize];
+                    if crate::host::read_into(p as *const u8, &mut blob) {
+                        let _ = std::fs::write(dir.join(format!("{SLOT:x}-{calls}-w{i}.bin")), &blob);
+                    }
+                }
+            }
+        }
+    }
     if calls <= 4 || calls.is_power_of_two() {
         // Sixteen 64-bit words at `at`, read through the kernel: neither
         // pointer is known to be mapped.
