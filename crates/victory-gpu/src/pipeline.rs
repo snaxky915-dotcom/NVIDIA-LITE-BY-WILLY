@@ -743,7 +743,16 @@ pub(crate) extern "system" fn create_native_graphics(
             && let Some(([vs, ps], packet, exported)) = native_graphics_containers(record)
         {
             let (vs, ps, packet) = (shader("vertex", &vs), shader("pixel", &ps), packet);
-            if vs.translated().is_some() && ps.translated().is_some() {
+            // `VICTORY_NATIVE_GRAPHICS_DENY=<hash>,...` (vertex or pixel
+            // program hashes): refused as before, to single out one that
+            // draws wrong.
+            static DENY: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+            let deny = DENY.get_or_init(|| {
+                std::env::var("VICTORY_NATIVE_GRAPHICS_DENY").map(|v| parse_skip_hashes(&v)).unwrap_or_default()
+            });
+            let denied = deny.contains(&vs.hash) || deny.contains(&ps.hash);
+            if !denied && vs.translated().is_some() && ps.translated().is_some() {
+                tracing::info!(vs = %vs.hash, ps = %ps.hash, "native graphics made");
                 static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if made == 1 || made.is_power_of_two() {
