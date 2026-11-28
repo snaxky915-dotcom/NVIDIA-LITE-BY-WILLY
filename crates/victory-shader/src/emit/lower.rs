@@ -12394,6 +12394,22 @@ impl<'a> Lower<'a> {
                     .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[x]);
                 x = self.as_int(f);
             }
+            // `VICTORY_NAN_SCRUB=1`: a pixel program's colour that is NaN or
+            // infinite is written as 0 (after the RTX 3050 laptop fork: NaNs
+            // the console's hardware would have clamped spread over the
+            // picture as black blocks through blending and the upscaler).
+            if self.s.pixel
+                && matches!(e.target, Target::Color(_))
+                && std::env::var_os("VICTORY_NAN_SCRUB").is_some_and(|v| v == "1")
+            {
+                let c = self.cur;
+                let mask = self.s.m.i32(0x7FFF_FFFF);
+                let abs = self.s.m.bin(c, Bin::And, x, mask);
+                let inf = self.s.m.i32(0x7F80_0000);
+                let bad = self.s.m.cmp(c, pred::IUGE, abs, inf);
+                let zero = self.s.m.i32(0);
+                x = self.s.m.select(c, bad, zero, x);
+            }
             let el = &mut elements(self, primitive)[id];
             el.usage |= 1 << col;
             let (suffix, x) = match el.comp {
