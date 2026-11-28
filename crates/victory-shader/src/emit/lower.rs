@@ -5965,6 +5965,24 @@ impl<'a> Lower<'a> {
                 let m = self.s.m.bin(c, Bin::Sub, m, one);
                 (self.s.m.bin(c, Bin::Shl, m, b), None)
             }
+            "s_pack_ll_b32_b16" | "s_pack_lh_b32_b16" | "s_pack_hh_b32_b16" => {
+                // D = { S1 half, S0 half }: the low half from S0, the high
+                // half from S1, each the low (l) or high (h) 16 bits.
+                let (a, b) = (src32(self, 0)?, src32(self, 1)?);
+                let (k16, lo16) = (self.s.m.i32(16), self.s.m.i32(0xFFFF));
+                let low = if name == "s_pack_hh_b32_b16" {
+                    self.s.m.bin(c, Bin::LShr, a, k16)
+                } else {
+                    self.s.m.bin(c, Bin::And, a, lo16)
+                };
+                let high = if name == "s_pack_ll_b32_b16" {
+                    self.s.m.bin(c, Bin::Shl, b, k16)
+                } else {
+                    let hi16 = self.s.m.i32(0xFFFF_0000);
+                    self.s.m.bin(c, Bin::And, b, hi16)
+                };
+                (self.s.m.bin(c, Bin::Or, low, high), None)
+            }
             _ => return Err(name),
         };
         self.set(lo, Val::I32(r));
@@ -5979,6 +5997,9 @@ impl<'a> Lower<'a> {
                         | "s_brev_b32"
                         | "s_mul_i32"
                         | "s_mulk_i32"
+                        | "s_pack_ll_b32_b16"
+                        | "s_pack_lh_b32_b16"
+                        | "s_pack_hh_b32_b16"
                 ) =>
                 {
                     return Ok(());

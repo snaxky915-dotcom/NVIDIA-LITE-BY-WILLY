@@ -295,6 +295,22 @@ fn scalar_quad_masks_pack_nibbles_and_set_scc() {
     });
 }
 
+#[test]
+fn scalar_packs_take_the_halves_they_name() {
+    // s_pack_{ll,lh,hh}_b32_b16 s16, s0, s1: low half from s0, high from s1.
+    let inputs = [[0x1111_2222, 0x3333_4444, 0, 0], [0xABCD_0123, 0x0F0F_F0F0, 0, 0]];
+    for (opcode, expect) in [
+        (0x32u8, [0x4444_2222u32, 0xF0F0_0123]),
+        (0x33, [0x3333_2222, 0x0F0F_0123]),
+        (0x34, [0x3333_1111, 0x0F0F_ABCD]),
+    ] {
+        let shader = build_valu_cs(&[sop2(opcode, 16, 0, 1), vop1(1, 0, sgpr(16))]);
+        run_cases(&shader, &inputs, |backend, i, _, got| {
+            assert_eq!(got, expect[i], "{backend}, opcode {opcode:#x}");
+        });
+    }
+}
+
 fn is_f16_nan(bits: u16) -> bool {
     (bits & 0x7FFF) > 0x7C00
 }
