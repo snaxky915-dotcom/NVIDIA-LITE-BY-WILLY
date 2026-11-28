@@ -69,6 +69,11 @@ $laptop = @{
     VICTORY_SHADOW_LIFT              = '1.0'
     VICTORY_AMBIENT                  = '1.4'
     VICTORY_AMBIENT_FLOOR            = '1.2'
+    # Upstream 99099e9 changed these three defaults in Play-4GB-VRAM.cmd (and 1d3507c had reverted them
+    # "to restore full scene rendering"). Pinned to what every laptop run so far was measured with.
+    VICTORY_CARD_AWAKE               = '1'
+    VICTORY_PORT_CONSTANTS_ORDER_ALONE = '1'
+    VICTORY_BVH_COPY                 = '1'
     # Run 8 died at 7.1 GB shared although the guard (85%) throttled textures from 6.3 GB: guard earlier,
     # and from this build the guard also waits for the card at each present so its upload memory is freed.
     VICTORY_SHARED_GUARD_PERCENT     = '75'
@@ -104,7 +109,8 @@ $writer.WriteLine('# extra: ' +(($More.GetEnumerator() | ForEach-Object { "$($_.
 Write-Host "Log: $log" -ForegroundColor Cyan
 $ErrorActionPreference = 'Continue'
 try {
-    & cmd.exe /c "`"$PSScriptRoot\Play-4GB-VRAM.cmd`"" 2>&1 | ForEach-Object {
+    # stdin from nul: the upstream launcher pauses after a non-zero exit, a prompt this filtered output hides.
+    & cmd.exe /c "`"$PSScriptRoot\Play-4GB-VRAM.cmd`" < nul" 2>&1 | ForEach-Object {
         $line = "$_"; $writer.WriteLine($line)
         if ($line -match 'WARN|ERROR|fps,|panic|exception') { Write-Host $line }
     }
