@@ -677,12 +677,20 @@ pub(crate) extern "system" fn create_native_compute(
         if *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_COMPUTE").is_some_and(|v| v == "1"))
             && let Some(container) = native_compute_container(record)
         {
+            // Only a pipeline whose program translates: one that does not
+            // would be handed out and then dropped at every dispatch, while
+            // the title, told the creation failed, takes another way (run 9:
+            // with ~300 such pipelines handed out the picture was all grey).
+            let program = shader("compute", &container);
+            if program.translated().is_none() {
+                return crate::device::unknown_pipeline::<0x218>(this, record.cast(), iid, out);
+            }
             static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if made == 1 || made.is_power_of_two() {
                 tracing::warn!(made, "console native compute pipelines made (VICTORY_NATIVE_COMPUTE)");
             }
-            return hand_out(vec![shader("compute", &container)], None, iid, out);
+            return hand_out(vec![program], None, iid, out);
         }
     }
     crate::device::unknown_pipeline::<0x218>(this, record.cast(), iid, out)
