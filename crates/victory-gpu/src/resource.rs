@@ -2236,6 +2236,12 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
     let card_buf_mb = crate::shadow::live_span_bytes() >> 20;
     let card_before_mb = crate::shadow::card_before_bytes() >> 20;
     let scratch_mb = crate::host::ALIVE[2].load(Relaxed) >> 20;
+    // Upload memory lists hold until they are reset (`HostList::upload`:
+    // with VICTORY_CARD_STEPS=2 in the PC's memory shared with the card),
+    // and spare scratch chunks kept for reuse.
+    let uploads_held_mb = crate::host::ALIVE[7].load(Relaxed) >> 20;
+    let spare_scratch_mb = crate::host::ALIVE[4].load(Relaxed) >> 20;
+    let staging_mb = crate::texture::live_staging_bytes() >> 20;
     let swept_n = TARGETS_SWEPT[0].load(Relaxed);
     let swept_mb = TARGETS_SWEPT[1].load(Relaxed) >> 20;
     tracing::warn!(
@@ -2250,6 +2256,9 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
         card_buf_mb,
         card_before_mb,
         scratch_mb,
+        uploads_held_mb,
+        spare_scratch_mb,
+        staging_mb,
         targets_swept_n = swept_n,
         targets_swept_mb = swept_mb,
         "vram breakdown (VICTORY_VRAM_STATS=1)"

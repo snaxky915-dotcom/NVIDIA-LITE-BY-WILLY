@@ -1085,23 +1085,135 @@ impl Drop for Claimed {
     }
 }
 
+/// Zero fills of textures ([`zeros`], [`card_writes`]) since the start:
+/// subresources copied from the one zero buffer ([`zero_buffer`]) and their
+/// bytes; subresources given an upload of zeros of their own (too large
+/// for it, or `VICTORY_ZERO_BUFFER=0`) and its bytes.
+pub(crate) static ZEROS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Whether zero fills copy from one buffer of zeros on the card
+/// ([`zero_buffer`]; `VICTORY_ZERO_BUFFER=0`: an upload of zeros per fill,
+/// as before).
+///
+/// Before, the first copy into each title texture (`list.rs`,
+/// `VICTORY_COPY_OVER_TITLE`) and each new level made level by level made an
+/// upload buffer of zeros as large as all it filled (a 2048x2048 RGBA16F
+/// texture with its levels: 43 MB), cleared it on the CPU, and the list held
+/// it until it was reset: with `VICTORY_CARD_STEPS=2` in the PC's memory the
+/// card shares, which ran out in cutscenes that bring in many textures at
+/// once (run 20261128-001358: 5.6 to 6.9 GB in ten seconds, then the device
+/// was removed).
+fn zero_buffer_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ZERO_BUFFER").is_none_or(|v| v != "0"))
+}
+
+/// The zero buffer's least and most bytes.
+const ZERO_LEAST: u64 = 4 << 20;
+const ZERO_MOST: u64 = 64 << 20;
+
+/// The zero buffer and its bytes.
+static ZERO: Mutex<Option<(ID3D12Resource, u64)>> = Mutex::new(None);
+
+/// A buffer on the card of at least `bytes` zeros, which `list` keeps until
+/// it is reset; `None` past [`ZERO_MOST`], with the switch off, or when it
+/// cannot be made. Nothing ever writes it: it is a committed buffer made
+/// without `D3D12_HEAP_FLAG_CREATE_NOT_ZEROED`, which the system hands out
+/// zeroed, and is only ever a copy's source, so any number of lists in the
+/// air read it at once (a buffer in the common state goes to the copy source
+/// state by itself). A larger one replaces it when a fill needs more; the
+/// lists that read the old one keep it alive until they are reset.
+fn zero_buffer(list: &HostList, host: &crate::host::Host, bytes: u64) -> Option<ID3D12Resource> {
+    if !zero_buffer_on() || bytes > ZERO_MOST {
+        return None;
+    }
+    let buffer = {
+        let mut zero = ZERO.lock().unwrap_or_else(|e| e.into_inner());
+        if zero.as_ref().is_none_or(|(_, size)| *size < bytes) {
+            let size = bytes.next_power_of_two().clamp(ZERO_LEAST, ZERO_MOST);
+            let buffer = host.uav_buffer(size)?;
+            tracing::info!(mb = size >> 20, "zero buffer on the card for zero fills of textures (VICTORY_ZERO_BUFFER)");
+            *zero = Some((buffer, size));
+        }
+        zero.as_ref()?.0.clone()
+    };
+    list.keep(&buffer);
+    Some(buffer)
+}
+
+/// The bytes a copy of one subresource reads from its footprint, laid out
+/// from offset 0: every row of every slice at the footprint's pitch.
+fn footprint_bytes(footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT, rows: u32) -> u64 {
+    u64::from(footprint.Footprint.RowPitch) * u64::from(rows) * u64::from(footprint.Footprint.Depth.max(1))
+}
+
+/// Records a copy of zeros from `zero` into subresource `index` of `texture`,
+/// as laid out by `footprint` taken from offset 0.
+fn copy_zeros(
+    list: &HostList,
+    texture: &ID3D12Resource,
+    index: u32,
+    zero: &ID3D12Resource,
+    footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+) {
+    let to = D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: a borrowed pointer the location never releases.
+        pResource: unsafe { std::mem::transmute_copy(texture) },
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: index },
+    };
+    let from = D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: as above; the list keeps the buffer until it is reset.
+        pResource: unsafe { std::mem::transmute_copy(zero) },
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: 0, Footprint: footprint.Footprint },
+        },
+    };
+    // SAFETY: an open list; both locations name live resources.
+    unsafe { list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
+}
+
 /// Records copies of zeros into every subresource of `texture`, which is in
 /// the copy destination state.
 pub(crate) fn zeros(list: &HostList, host: &crate::host::Host, texture: &ID3D12Resource) {
+    use std::sync::atomic::Ordering::Relaxed;
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
     let layers = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(d.DepthOrArraySize) };
     let count = u32::from(d.MipLevels) * layers;
     let mut footprints = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); count as usize];
+    let mut rows = vec![0u32; count as usize];
     let mut bytes = 0u64;
     // SAFETY: outputs for `count` subresources.
     unsafe {
-        host.device
-            .GetCopyableFootprints(&d, 0, count, 0, Some(footprints.as_mut_ptr()), None, None, Some(&mut bytes));
+        host.device.GetCopyableFootprints(
+            &d,
+            0,
+            count,
+            0,
+            Some(footprints.as_mut_ptr()),
+            Some(rows.as_mut_ptr()),
+            None,
+            Some(&mut bytes),
+        );
     }
     if bytes == 0 || bytes == u64::MAX {
         return;
     }
+    // Every subresource from the one zero buffer, each laid out from its
+    // start: as large as the largest of them, not all of them.
+    let largest = footprints.iter().zip(&rows).map(|(f, &r)| footprint_bytes(f, r)).max().unwrap_or(0);
+    if let Some(zero) = zero_buffer(list, host, largest) {
+        for (i, footprint) in footprints.iter().enumerate() {
+            copy_zeros(list, texture, i as u32, &zero, *footprint);
+        }
+        ZEROS[0].fetch_add(u64::from(count), Relaxed);
+        ZEROS[1].fetch_add(bytes, Relaxed);
+        return;
+    }
+    ZEROS[2].fetch_add(u64::from(count), Relaxed);
+    ZEROS[3].fetch_add(bytes, Relaxed);
     let Some((buffer, data)) = list.upload(host, bytes) else {
         return;
     };
@@ -1162,12 +1274,21 @@ pub(crate) fn card_writes(list: &HostList, resource: This, texture: &ID3D12Resou
         let d = unsafe { texture.GetDesc() };
         for level in (0..u32::from(d.MipLevels).min(32)).filter(|&level| fresh & (1u32 << level) != 0) {
             let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+            let mut rows = 0u32;
             let mut bytes = 0u64;
             // SAFETY: outputs for one subresource.
             unsafe {
                 host.device
-                    .GetCopyableFootprints(&d, level, 1, 0, Some(&mut footprint), None, None, Some(&mut bytes));
+                    .GetCopyableFootprints(&d, level, 1, 0, Some(&mut footprint), Some(&mut rows), None, Some(&mut bytes));
             }
+            if let Some(zero) = zero_buffer(list, host, footprint_bytes(&footprint, rows)) {
+                copy_zeros(list, texture, level, &zero, footprint);
+                ZEROS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ZEROS[1].fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
+            ZEROS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ZEROS[3].fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
             let Some((buffer, data)) = list.upload(host, bytes) else {
                 // (With the levels that share its tiles, if it is one of
                 // the small ones.)

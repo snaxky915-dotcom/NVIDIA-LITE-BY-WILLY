@@ -6,7 +6,10 @@
 param(
     [string]$GameDir = 'C:\Users\snaxk\Desktop\mi propia copia de gta 6',
     [hashtable]$More = @{},
-    [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento'
+    [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento',
+    # Samples the busiest threads' stacks every 20 ms from 2 to 6 minutes in (VICTORY_PROFILE), into
+    # logs\profile-<time>.txt, to find where the ~50 ms of CPU "preparing" per frame goes. Costs a few fps meanwhile.
+    [switch]$Perfil
 )
 Set-Location $PSScriptRoot
 if (-not (Test-Path (Join-Path $GameDir 'game_scarlett_master.exe'))) { Write-Host "No game_scarlett_master.exe in $GameDir" -ForegroundColor Red; exit 2 }
@@ -92,7 +95,11 @@ if ((Get-ItemProperty $pref -ErrorAction SilentlyContinue).$exe -ne 'GpuPreferen
 New-Item -ItemType Directory -Force logs | Out-Null
 $log = Join-Path $PSScriptRoot ('logs\run-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
 $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
-$writer.WriteLine("# mode: $Mode")
+if ($Perfil) {
+    $env:VICTORY_PROFILE = '120,360,20,' + ($log -replace '\\run-(\d+-\d+)\.log$', '\profile-$1.txt')
+    Write-Host "Perfil: de 2 a 6 minutos -> $env:VICTORY_PROFILE" -ForegroundColor Cyan
+}
+$writer.WriteLine("# mode: $Mode" + $(if ($Perfil) { " profile: $env:VICTORY_PROFILE" } else { '' }))
 $writer.WriteLine('# extra: ' +(($More.GetEnumerator() | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
 Write-Host "Log: $log" -ForegroundColor Cyan
 $ErrorActionPreference = 'Continue'
