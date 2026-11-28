@@ -346,35 +346,48 @@ void place(uint3 at : SV_DispatchThreadID) {
 #endif
 
 #ifdef GATHER
+groupshared float4 gs_pos[64];
+groupshared float3 gs_lum[64];
 [RootSignature(RS)]
-[numthreads(8, 2, 1)]
-void gather(uint3 at : SV_DispatchThreadID) {
+[numthreads(8, 8, 1)]
+void gather(uint3 at : SV_DispatchThreadID, uint tid : SV_GroupIndex) {
+    bool active = at.x < PX && at.y < PY;
     float2 size = float2(width, height);
-    float3 p = seen(int2((float2(at.xy) + 0.5) * size / float2(PX, PY)), size);
+    float3 p = active ? seen(int2((float2(at.xy) + 0.5) * size / float2(PX, PY)), size) : float3(0.0, 0.0, 1.0);
     float r2 = 0.25 + 0.0025 * p.z * p.z;
+    float r2_quarter = 0.25 * r2;
     float whole = 0;
     float3 toward = 0, light = 0, red = 0, green = 0, blue = 0;
-    for (uint i = 0; i < CELLS; i++) {
-        float4 c = cells[CELLS + 1 + i];
-        float3 L = cells[i].rgb;
-        float3 d = c.xyz - p;
-        float dd = dot(d, d);
-        float w = c.w / (dd + r2);
-        float3 dir = d / sqrt(dd + 0.25 * r2);
-        whole += w;
-        toward += w * dir;
-        light += w * L;
-        red += w * L.r * dir;
-        green += w * L.g * dir;
-        blue += w * L.b * dir;
+    for (uint base = 0; base < CELLS; base += 64) {
+        gs_pos[tid] = cells[CELLS + 1 + base + tid];
+        gs_lum[tid] = cells[base + tid].rgb;
+        GroupMemoryBarrierWithGroupSync();
+        if (active) {
+            for (uint j = 0; j < 64; j++) {
+                float4 c = gs_pos[j];
+                float3 L = gs_lum[j];
+                float3 d = c.xyz - p;
+                float dd = dot(d, d);
+                float w = c.w * rcp(dd + r2);
+                float3 wdir = d * (w * rsqrt(dd + r2_quarter));
+                whole += w;
+                toward += wdir;
+                light += w * L;
+                red += L.r * wdir;
+                green += L.g * wdir;
+                blue += L.b * wdir;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
     }
-    whole = max(whole, 1e-6);
-    light /= whole;
-    toward /= whole;
+    if (!active) return;
+    float inv_whole = rcp(max(whole, 1e-6));
+    light *= inv_whole;
+    toward *= inv_whole;
     uint at0 = (at.y * PX + at.x) * 3;
-    points[at0] = float4(red / whole - light.r * toward, light.r);
-    points[at0 + 1] = float4(green / whole - light.g * toward, light.g);
-    points[at0 + 2] = float4(blue / whole - light.b * toward, light.b);
+    points[at0] = float4(red * inv_whole - light.r * toward, light.r);
+    points[at0 + 1] = float4(green * inv_whole - light.g * toward, light.g);
+    points[at0 + 2] = float4(blue * inv_whole - light.b * toward, light.b);
 }
 #endif
 
@@ -493,13 +506,16 @@ void raise(uint3 at : SV_DispatchThreadID) {
     if (strength > 0.0 && px >= 1.5 && c.z < 400.0) {
         float sum = 0.0;
         const int N = 12;
+        float inv_r2 = rcp(radius * radius);
         for (int i = 0; i < N; i++) {
             float a = i * 2.399963 + noise * 6.2831853;
-            float2 o = float2(cos(a), sin(a)) * (sqrt((i + 0.5) / N) * px);
+            float sa, ca;
+            sincos(a, sa, ca);
+            float2 o = float2(ca, sa) * (sqrt((i + 0.5) / N) * px);
             float3 v = seen(p + int2(round(o)), size) - c;
             float vv = dot(v, v);
             float over = dot(v, n) - 0.004 * c.z - 0.005;
-            sum += max(over, 0.0) / sqrt(vv + 1e-6) * saturate(1.0 - vv / (radius * radius));
+            sum += max(over, 0.0) * rsqrt(vv + 1e-6) * saturate(1.0 - vv * inv_r2);
         }
         open = saturate(1.0 - strength * 2.0 * sum / N);
     }
@@ -817,6 +833,24 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             l.Dispatch(x, y, z);
             uav_barrier(l);
         };
+        let gather_points = || {
+            // Skip duplicate `place` + `gather` when multiple `Role::Miss`
+            // dispatches (e.g. opaque + alpha) run sequentially on the same
+            // command list with the same depth resolution.
+            const POINTS_USE: usize = usize::MAX - 0x79;
+            static LAST_GATHER: Mutex<(usize, u64, [u32; 2])> = Mutex::new((0, u64::MAX, [0, 0]));
+            let list_id = list as *const HostList as usize;
+            let frame = crate::frame::current();
+            let fresh_list = list.first_use(POINTS_USE);
+            let mut last = LAST_GATHER.lock().unwrap_or_else(|e| e.into_inner());
+            if !fresh_list && *last == (list_id, frame, views.depth_size) {
+                return;
+            }
+            *last = (list_id, frame, views.depth_size);
+            drop(last);
+            run(&pass.place, 8, 9, 1);
+            run(&pass.gather, 20, 12, 1);
+        };
         match role {
             Role::Radiance => {
                 run(&pass.keep, 8, 9, 1);
@@ -826,16 +860,14 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             Role::Air => run(&pass.air, views.size[0].div_ceil(8), views.size[1].div_ceil(8), views.slices.div_ceil(2)),
             Role::Resolve => {
                 if constant == 0.0 {
-                    run(&pass.place, 8, 9, 1);
-                    run(&pass.gather, 20, 45, 1);
+                    gather_points();
                 }
                 run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
             }
             Role::Miss => {
                 // The points afresh, from this frame's depth: the diffuse
                 // stand-in makes them later in the frame.
-                run(&pass.place, 8, 9, 1);
-                run(&pass.gather, 20, 45, 1);
+                gather_points();
                 run(&pass.reflect, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
             }
         }

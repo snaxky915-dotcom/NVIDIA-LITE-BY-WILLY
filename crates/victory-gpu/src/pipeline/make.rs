@@ -81,6 +81,24 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if skip_activate && named(shaders, b"CS_ScreenProbes_ActivateRays") {
         return Some("ray activation shader without BVH, left out");
     }
+    static SKIP_BVH_COPY: OnceLock<bool> = OnceLock::new();
+    let skip_bvh_copy = *SKIP_BVH_COPY.get_or_init(|| {
+        let builder = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1");
+        if builder {
+            return false;
+        }
+        // Without BVH builder, CopyForBVHUpdate copies dynamic vertices into
+        // BVH arenas that nothing ever reads; skip unless VICTORY_BVH_COPY=1.
+        std::env::var_os("VICTORY_BVH_COPY").is_none_or(|v| v == "0")
+    });
+    if skip_bvh_copy && named(shaders, b"CopyForBVH") {
+        static LOGGED: AtomicU64 = AtomicU64::new(0);
+        let n = LOGGED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || n.is_power_of_two() {
+            tracing::warn!(skipped = n, "CopyForBVHUpdate pipeline left out (BVH builder off; VICTORY_BVH_COPY=1 to keep)");
+        }
+        return Some("copies vertices for BVH update without BVH builder, left out");
+    }
     None
 }
 

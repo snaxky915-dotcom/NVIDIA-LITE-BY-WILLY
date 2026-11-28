@@ -1,5 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+echo [VIctory LITE] NOTE: Play-VIctory.cmd is the upstream high-VRAM/32GB-RAM launcher.
+echo [VIctory LITE] On 4-6 GB VRAM or 8-16 GB RAM PCs, use Play-4GB-VRAM.cmd instead!
 if not "%~1"=="" if /i not "%~1"=="pareto-residency" (
   echo Usage: Play-VIctory.cmd pareto-residency 1>&2
   exit /b 2

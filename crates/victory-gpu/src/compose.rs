@@ -11,8 +11,8 @@ use windows::core::{PCSTR, s};
 use crate::host::Host;
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=1, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
-cbuffer Tone : register(b0) { float shadow_lift; };
+#define RS "RootConstants(num32BitConstants=2, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+cbuffer Tone : register(b0) { float shadow_lift; float sharpen; };
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
@@ -27,6 +27,23 @@ V vs(uint id : SV_VertexID) {
 [RootSignature(RS)]
 float4 ps(V v) : SV_Target {
     float4 s = scene.SampleLevel(smooth_, v.uv, 0);
+    if (sharpen > 0.0) {
+        uint sw, sh;
+        scene.GetDimensions(sw, sh);
+        if (sw > 1 && sh > 1) {
+            float2 px = float2(1.0 / sw, 1.0 / sh);
+            float3 n = scene.SampleLevel(smooth_, v.uv + float2(0.0, -px.y), 0).rgb;
+            float3 so = scene.SampleLevel(smooth_, v.uv + float2(0.0, px.y), 0).rgb;
+            float3 e = scene.SampleLevel(smooth_, v.uv + float2(px.x, 0.0), 0).rgb;
+            float3 w = scene.SampleLevel(smooth_, v.uv + float2(-px.x, 0.0), 0).rgb;
+            float3 c = s.rgb;
+            float3 mn = min(c, min(min(n, so), min(e, w)));
+            float3 mx = max(c, max(max(n, so), max(e, w)));
+            float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4)));
+            float3 weight = amp * (-sharpen * 0.2);
+            s.rgb = saturate((c + (n + so + e + w) * weight) / (1.0 + 4.0 * weight));
+        }
+    }
     if (shadow_lift > 0.0) {
         float l = dot(s.rgb, float3(0.2126, 0.7152, 0.0722));
         float boost = 1.0 + shadow_lift * pow(1.0 - saturate(l), 3.0);
@@ -53,6 +70,28 @@ fn shadow_lift() -> f32 {
             tracing::warn!(lift, "scene shadow lift active in display composer (VICTORY_SHADOW_LIFT)");
         }
         lift
+    })
+}
+
+/// Optional 5-tap Contrast Adaptive Sharpening on the 3D scene plane only
+/// (`VICTORY_SHARPEN=0.0..=1.0`, default `0.0`). Never touches the 1080p UI/menu
+/// overlay plane (`over`), so text and loading screens stay pure native.
+fn parse_sharpen(val: &str) -> f32 {
+    val.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(0.0, |v| v.clamp(0.0, 1.0))
+}
+
+fn sharpen() -> f32 {
+    static SHARP: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SHARP.get_or_init(|| {
+        let s = parse_sharpen(&std::env::var("VICTORY_SHARPEN").unwrap_or_default());
+        if s > 0.0 {
+            tracing::warn!(sharpen = s, "scene CAS sharpening active in display composer (VICTORY_SHARPEN)");
+        }
+        s
     })
 }
 
@@ -193,8 +232,8 @@ impl Composer {
             list.SetDescriptorHeaps(&[Some(views.clone())]);
             list.SetGraphicsRootSignature(&self.root);
             list.SetPipelineState(&self.pso);
-            let lift = shadow_lift().to_bits();
-            list.SetGraphicsRoot32BitConstants(0, 1, (&raw const lift).cast(), 0);
+            let constants = [shadow_lift().to_bits(), sharpen().to_bits()];
+            list.SetGraphicsRoot32BitConstants(0, 2, constants.as_ptr().cast(), 0);
             list.SetGraphicsRootDescriptorTable(1, gpu);
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
