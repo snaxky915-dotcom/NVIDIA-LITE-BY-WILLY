@@ -1016,7 +1016,31 @@ fn create() -> windows::core::Result<Host> {
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             tracing::info!("host device on the software adapter (WARP)");
         } else {
-            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+            // On a laptop with two GPUs (Optimus: Intel iGPU + NVIDIA dGPU) the
+            // default adapter can be the integrated one; ask DXGI for the
+            // high-performance adapter first and fall back to the default.
+            let made = match high_performance_adapter() {
+                Some(adapter) => D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_ok(),
+                None => false,
+            };
+            if !made {
+                device = None;
+                D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+            }
+            if let Some(d) = device.as_ref()
+                && let Ok(desc) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                    .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(d.GetAdapterLuid()))
+                    .and_then(|a| a.GetDesc1())
+            {
+                let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+                tracing::warn!(
+                    adapter = %String::from_utf16_lossy(&desc.Description[..len]),
+                    vendor = format_args!("{:#x}", desc.VendorId),
+                    dedicated_mb = desc.DedicatedVideoMemory >> 20,
+                    high_performance = made,
+                    "host GPU"
+                );
+            }
             // Whether a GPU hang ends the run or freezes the PC (#1054).
             crate::tdr::log();
         }
@@ -1110,6 +1134,24 @@ impl Host {
         let adapter = self.adapter.as_ref();
         // SAFETY: a plain query.
         adapter.map_or(0, |a| unsafe { a.CheckInterfaceSupport(&IDXGIDevice::IID) }.unwrap_or(0))
+    }
+}
+
+/// The first hardware adapter by `DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE`
+/// (the discrete GPU on an Optimus laptop), unless `VICTORY_ADAPTER=default`.
+pub(crate) fn high_performance_adapter() -> Option<IDXGIAdapter1> {
+    if std::env::var("VICTORY_ADAPTER").is_ok_and(|v| v.trim().eq_ignore_ascii_case("default")) {
+        return None;
+    }
+    // SAFETY: plain DXGI adapter queries.
+    unsafe {
+        let factory: IDXGIFactory6 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        (0..8).find_map(|i| {
+            let adapter: IDXGIAdapter1 =
+                factory.EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE).ok()?;
+            let desc = adapter.GetDesc1().ok()?;
+            (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0).then_some(adapter)
+        })
     }
 }
 

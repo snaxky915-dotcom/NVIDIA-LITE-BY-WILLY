@@ -1,0 +1,80 @@
+# VIctory LITE on this laptop (RTX 4050 Laptop 6 GB, i7-12650H, 16 GB RAM). Runs Play-4GB-VRAM.cmd unchanged,
+# with the game folder set, a log that keeps the frame-rate line, and system checks. ASCII only (PowerShell 5).
+#   powershell -ExecutionPolicy Bypass -File .\Play-Laptop.ps1
+#   ... -Mode calidad                              sharper textures, slightly larger scene (slower)
+#   ... -More @{VICTORY_TEXTURE_MAX_DIM='1024'}    add or override any VICTORY_ switch
+param(
+    [string]$GameDir = 'C:\Users\snaxk\Desktop\mi propia copia de gta 6',
+    [hashtable]$More = @{},
+    [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento'
+)
+Set-Location $PSScriptRoot
+if (-not (Test-Path (Join-Path $GameDir 'game_scarlett_master.exe'))) { Write-Host "No game_scarlett_master.exe in $GameDir" -ForegroundColor Red; exit 2 }
+if (-not (Test-Path 'target\release\victory.exe')) { Write-Host 'Build first: cargo build --release -p victory' -ForegroundColor Red; exit 2 }
+
+# Checks (warnings only)
+$freeGB = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
+$heavy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(Discord|brave|chrome|msedge|firefox|opera|WhatsApp.*|Spotify|steamwebhelper|Teams|ms-teams)$' } |
+    Group-Object Name | ForEach-Object { [pscustomobject]@{ Name = $_.Name; MB = [int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) } } | Where-Object { $_.MB -ge 150 })
+if ($heavy) { Write-Warning ('Cierra antes de jugar: ' + (($heavy | ForEach-Object { "$($_.Name) ($($_.MB) MB)" }) -join ', ') + ". RAM libre: $freeGB GB.") }
+try {
+    foreach ($d in @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop | ForEach-Object { $_.Name.Substring(0, 1) })) {
+        $disk = Get-Partition -DriveLetter $d -ErrorAction Stop | Get-Disk -ErrorAction Stop
+        if ((Get-PhysicalDisk | Where-Object { $_.DeviceId -eq [string]$disk.Number }).MediaType -eq 'HDD') {
+            Write-Warning "Pagefile en disco duro ($d`:). Este fork pide 24-32 GB de pagefile en SSD: Win+R sysdm.cpl > Opciones avanzadas > Rendimiento > Configuracion > Opciones avanzadas > Memoria virtual."
+        }
+    }
+} catch {}
+# A GPU frame over TdrDelay seconds (Windows default 2) makes Windows reset the card: device removed 0x887A0005.
+$tdr = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -ErrorAction SilentlyContinue).TdrDelay
+if (-not $tdr -or $tdr -lt 10) { Write-Warning 'TdrDelay sin subir: un frame largo de la GPU puede cerrar el juego (0x887A0005). Ver Set-GpuTimeout en el chat.' }
+
+$env:VICTORY_GAME_DIR = $GameDir
+# Warnings plus the per-second frame-rate line (INFO in victory_gpu::host).
+if (-not $env:VICTORY_LOG) { $env:VICTORY_LOG = 'warn,victory_gpu::host=info' }
+# Laptop profile, over the launcher's own defaults (each still overridable with -More).
+# 0.4 of 1080p = 768x432 3D scene: less GPU time per frame and smaller render targets (1.36 GB at 0.5).
+if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = '0.4' }
+# 6 GB card (5.15 GB budget): run 3 had 4.78 GB on the card and 6.8 GB spilled to shared memory with the
+# launcher's 94% texture room, so frames stalled on PCIe reads. Keep textures to 75% and reserve what the
+# render targets measured (~1.07 GB) plus headroom.
+$laptop = @{
+    VICTORY_TEXTURE_ROOM_PERCENT     = '75'
+    VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1400'
+    VICTORY_TEXTURE_STAGE_MB         = '128'
+    # Run 4 (21:32): the card held only 3.65 of its 5.15 GB while 4.6 GB sat in shared (PC) memory and the
+    # GPU was 99% busy, i.e. waiting on PCIe reads. 768 MB of title buffers on the card instead of 256.
+    VICTORY_CARD_BUFFERS_MB          = '768'
+    # Haze / washed-out bloom / floating light blobs: the 4GB launcher scatters 2x the light in the air and
+    # lets the ambient stand-in feed on itself. 1x air and a single bounce.
+    VICTORY_AMBIENT_AIR              = '1.0'
+    VICTORY_AMBIENT_ONCE             = '1'
+}
+if ($Mode -eq 'calidad') {
+    # Sharper textures and a 864x486 scene; uses the VRAM headroom above. Slower than the default.
+    $laptop.VICTORY_TEXTURE_MAX_DIM = '1024'
+    $laptop.VICTORY_TEXTURE_MAX_DIM_AUX = '512'
+    if (-not $env:VICTORY_RENDER_SCALE -or $env:VICTORY_RENDER_SCALE -eq '0.4') { $env:VICTORY_RENDER_SCALE = '0.45' }
+}
+foreach ($k in $laptop.Keys) { if (-not (Test-Path "Env:$k")) { Set-Item "Env:$k" $laptop[$k] } }
+foreach ($k in $More.Keys) { Set-Item "Env:$k" $More[$k] }
+
+# Pin this exe to the NVIDIA card (Windows graphics preference, per user, per path).
+$exe = Join-Path $PSScriptRoot 'target\release\victory.exe'
+$pref = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+if (-not (Test-Path $pref)) { New-Item $pref -Force | Out-Null }
+if ((Get-ItemProperty $pref -ErrorAction SilentlyContinue).$exe -ne 'GpuPreference=2;') { Set-ItemProperty $pref -Name $exe -Value 'GpuPreference=2;' }
+
+New-Item -ItemType Directory -Force logs | Out-Null
+$log = Join-Path $PSScriptRoot ('logs\run-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
+$writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
+$writer.WriteLine("# mode: $Mode")
+$writer.WriteLine('# extra: ' +(($More.GetEnumerator() | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
+Write-Host "Log: $log" -ForegroundColor Cyan
+$ErrorActionPreference = 'Continue'
+try {
+    & cmd.exe /c "`"$PSScriptRoot\Play-4GB-VRAM.cmd`"" 2>&1 | ForEach-Object {
+        $line = "$_"; $writer.WriteLine($line)
+        if ($line -match 'WARN|ERROR|fps,|panic|exception') { Write-Host $line }
+    }
+} finally { $writer.Dispose() }
