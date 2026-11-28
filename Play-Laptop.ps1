@@ -61,10 +61,11 @@ $laptop = @{
     # Run 7 video (22:05): still a white veil in the restaurant and "Nine months ago", and a grey wash
     # everywhere. AIR above caps the fog the sky-lit probes put in rooms (1.0 was still a veil). The 4GB
     # launcher also lifts every shadow in the final picture (SHADOW_LIFT 1.2) and boosts the ambient
-    # estimate 1.4x with a 1.2 floor: 0.5 lift, the estimate as is, a 0.8 floor so the cell stays readable.
-    VICTORY_SHADOW_LIFT              = '0.5'
-    VICTORY_AMBIENT                  = '1.0'
-    VICTORY_AMBIENT_FLOOR            = '0.8'
+    # estimate 1.4x with a 1.2 floor. Run 8 (22:21) with 0.5 lift, 1.0 and a 0.8 floor: the cell went
+    # dark red. The launcher's ambient is back; only the final shadow lift stays a little lower.
+    VICTORY_SHADOW_LIFT              = '1.0'
+    VICTORY_AMBIENT                  = '1.4'
+    VICTORY_AMBIENT_FLOOR            = '1.2'
     # Logs the layout of the two console pipeline methods the layer does not implement yet (few lines).
     VICTORY_PIPELINE_X_DUMP          = '1'
 }

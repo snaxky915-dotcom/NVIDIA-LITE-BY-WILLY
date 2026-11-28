@@ -655,6 +655,110 @@ pub(crate) extern "system" fn create_compute_x(
     create_compute(this, desc, iid, out)
 }
 
+/// Device method 0x218: a compute pipeline from the console's own compiled
+/// pieces, `(this, record, iid, out)`. The record (12 words, as logged with
+/// `VICTORY_PIPELINE_X_DUMP=1`): the root signature, then (pointer, size)
+/// of the pipeline registers (0x1c B), of the pipeline metadata (0x14 B), of
+/// the GFX10 code and of the program metadata, then two pointers and a hash.
+/// These are exactly the entries of an `FSPX` blob (kinds 0, 1, 6 and 7:
+/// `victory_shader::native::fspx_program`), so they are put into one, in an
+/// `ACCC` part of a container of our own, and go the way the AMD upscaler's
+/// compute shaders already go. `VICTORY_NATIVE_COMPUTE=1` turns it on; off,
+/// the title goes without these pipelines, as before.
+pub(crate) extern "system" fn create_native_compute(
+    this: This,
+    record: *const u64,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    #[cfg(windows)]
+    {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_COMPUTE").is_some_and(|v| v == "1"))
+            && let Some(container) = native_compute_container(record)
+        {
+            static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if made == 1 || made.is_power_of_two() {
+                tracing::warn!(made, "console native compute pipelines made (VICTORY_NATIVE_COMPUTE)");
+            }
+            return hand_out(vec![shader("compute", &container)], None, iid, out);
+        }
+    }
+    crate::device::unknown_pipeline::<0x218>(this, record.cast(), iid, out)
+}
+
+/// The container [`create_native_compute`] makes of a record; `None` if a
+/// piece cannot be read or does not look as expected.
+#[cfg(windows)]
+fn native_compute_container(record: *const u64) -> Option<Vec<u8>> {
+    let mut words = [0u8; 96];
+    if !crate::host::read_into(record.cast(), &mut words) {
+        return None;
+    }
+    let w: Vec<u64> = words.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+    // (kind, pointer, size) of the four pieces.
+    let pieces = [(0u32, w[1], w[2]), (1, w[3], w[4]), (6, w[5], w[6]), (7, w[7], w[8])];
+    if pieces[0].2 != 0x1c || pieces.iter().any(|&(_, p, n)| p < 0x10000 || n == 0 || n > 1 << 20) {
+        return None;
+    }
+    let mut blobs = Vec::with_capacity(4);
+    for &(kind, p, n) in &pieces {
+        let mut b = vec![0u8; n as usize];
+        if !crate::host::read_into(p as *const u8, &mut b) {
+            return None;
+        }
+        blobs.push((kind, b));
+    }
+    // The program metadata starts 0x403 and counts the code's dwords.
+    let meta = &blobs[3].1;
+    if meta.len() < 12
+        || u32::from_le_bytes(meta[0..4].try_into().ok()?) != 0x403
+        || u32::from_le_bytes(meta[8..12].try_into().ok()?) as usize * 4 != blobs[2].1.len()
+    {
+        return None;
+    }
+    // FSPX: "FSPX", version 1, entry count, size; 16-byte entries; the data.
+    let header = 0x10 + 16 * blobs.len();
+    let mut fspx = Vec::new();
+    fspx.extend_from_slice(b"FSPX");
+    fspx.extend_from_slice(&1u32.to_le_bytes());
+    fspx.extend_from_slice(&(blobs.len() as u32).to_le_bytes());
+    fspx.extend_from_slice(&0u32.to_le_bytes()); // total, set below
+    let mut at = header;
+    for (kind, b) in &blobs {
+        for v in [*kind, at as u32, b.len() as u32, 0] {
+            fspx.extend_from_slice(&v.to_le_bytes());
+        }
+        at = (at + b.len()).next_multiple_of(4);
+    }
+    for (_, b) in &blobs {
+        fspx.extend_from_slice(b);
+        fspx.resize(fspx.len().next_multiple_of(4), 0);
+    }
+    let total = fspx.len() as u32;
+    fspx[12..16].copy_from_slice(&total.to_le_bytes());
+    // DXBC: "DXBC", digest (the record's hash, twice), version 1.0, size,
+    // one part at 0x24: "ACCC", size, data.
+    let mut c = Vec::with_capacity(0x2c + fspx.len());
+    c.extend_from_slice(b"DXBC");
+    c.extend_from_slice(&w[11].to_le_bytes());
+    c.extend_from_slice(&w[11].rotate_left(32).to_le_bytes());
+    c.extend_from_slice(&1u16.to_le_bytes());
+    c.extend_from_slice(&0u16.to_le_bytes());
+    c.extend_from_slice(&((0x24 + 8 + fspx.len()) as u32).to_le_bytes());
+    c.extend_from_slice(&1u32.to_le_bytes());
+    c.extend_from_slice(&0x24u32.to_le_bytes());
+    c.extend_from_slice(b"ACCC");
+    c.extend_from_slice(&(fspx.len() as u32).to_le_bytes());
+    c.extend_from_slice(&fspx);
+    // Only a container the translator reads as one compute program.
+    let parsed = victory_shader::Container::parse(&c).ok()?;
+    let part = parsed.part(victory_shader::FourCC::ACCC)?;
+    victory_shader::native::fspx_program(part.data).ok()?;
+    Some(c)
+}
+
 /// A pipeline described as a stream: its size and the subobjects, each a
 /// type then its data, padded to 8 bytes.
 #[repr(C)]
