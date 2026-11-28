@@ -501,10 +501,62 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
     let granules = (u32_at(packet, PACKET_RSRC1)? & 0x3F) + 1;
     let vgprs = (granules * if wave64 { 4 } else { 8 }).min(256) as u16;
     let threads = |i: usize| u16_at(packet, PACKET_THREADS + 2 * i).map(u32::from);
+    let (layout, used) = x_records(meta, FSPX_RECORDS)?;
+    Ok(NativeProgram {
+        stage: HwStage::Cs,
+        wave64,
+        vgprs,
+        layout,
+        used,
+        io: StageIo::Cs(ComputeIo {
+            rsrc2: u32_at(packet, PACKET_RSRC2)?,
+            threads: [threads(0)?, threads(1)?, threads(2)?],
+        }),
+        code: code.to_vec(),
+    })
+}
+
+/// Where the records of a graphics program's metadata begin, in the
+/// console's own graphics pipelines (device method 0x1c8): the header is
+/// `u32 2, u32 size - 0xc, u32 0x76` and the `0x40` record follows at 0x0c,
+/// so the resource records start at 0x10 (0x18 in an `FSPX` compute
+/// program's metadata). Records as [`fspx_program`] reads them.
+pub const X_GRAPHICS_RECORDS: usize = 0x10;
+
+/// A vertex or pixel program of the console's own graphics pipelines (device
+/// method 0x1c8): its GFX10 code and its program metadata, both as the
+/// pipeline's record points to them. The root layout and the resources it
+/// reads come from the metadata; the stage's inputs and outputs are not in
+/// it (they are linked by the pipeline's register packet) and are left
+/// `StageIo::None` until that is read.
+pub fn x_graphics_program(stage: HwStage, code: &[u8], meta: &[u8], wave64: bool) -> Result<NativeProgram, ShaderError> {
+    if !matches!(stage, HwStage::Vs | HwStage::Ps) {
+        return Err(Malformed("a console graphics program of another stage"));
+    }
+    if u32_at(meta, 0)? != 2 {
+        return Err(Malformed("unknown console graphics program metadata version"));
+    }
+    if u32_at(meta, 4)? as usize + 0xc != meta.len() {
+        return Err(Malformed("console graphics program metadata size disagrees"));
+    }
+    if meta.get(0x0c) != Some(&0x40) {
+        return Err(Malformed("console graphics program metadata lacks its 0x40 record"));
+    }
+    if code.is_empty() || !code.len().is_multiple_of(4) {
+        return Err(Malformed("console graphics program code size"));
+    }
+    let (layout, used) = x_records(meta, X_GRAPHICS_RECORDS)?;
+    Ok(NativeProgram { stage, wave64, vgprs: 256, layout, used, io: StageIo::None, code: code.to_vec() })
+}
+
+/// The root layout and the resources read, from the 32-byte records of a
+/// console program's metadata from `from` on (0x41 a resource, 0x42 a view
+/// declaration, 0x43 the hash and the end).
+fn x_records(meta: &[u8], from: usize) -> Result<(Vec<RootParam>, Vec<UsedResource>), ShaderError> {
     let mut layout: Vec<RootParam> = Vec::new();
     let mut used = Vec::new();
     for e in meta
-        .get(FSPX_RECORDS..)
+        .get(from..)
         .unwrap_or(&[])
         .as_chunks::<FSPX_RECORD>()
         .0
@@ -535,6 +587,9 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         let sgprs = match root {
             RootType::Table => 1,
             RootType::Descriptor => 2,
+            // Root constants (seen in the console's graphics programs: a
+            // CBV of 4 dwords at user data 9): one SGPR a dword.
+            RootType::Constants => u32::from(u.dwords),
             // The code holds its words; no user data.
             RootType::ImmediateSampler => 0,
             _ => return Err(Malformed("an FSPX resource of an unknown root type")),
@@ -551,18 +606,7 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         }
         used.push(u);
     }
-    Ok(NativeProgram {
-        stage: HwStage::Cs,
-        wave64,
-        vgprs,
-        layout,
-        used,
-        io: StageIo::Cs(ComputeIo {
-            rsrc2: u32_at(packet, PACKET_RSRC2)?,
-            threads: [threads(0)?, threads(1)?, threads(2)?],
-        }),
-        code: code.to_vec(),
-    })
+    Ok((layout, used))
 }
 
 fn u16_at(data: &[u8], at: usize) -> Result<u16, ShaderError> {
@@ -861,6 +905,32 @@ fn bytes(data: &[u8], offset: u64, len: u64) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Against records saved from a run (`VICTORY_PIPELINE_X_SAVE`), when
+    /// `VICTORY_PX_DIR` names their directory: every vertex and pixel program
+    /// of the console's graphics pipelines reads. Skipped without it (the
+    /// title's code is not part of the repository).
+    #[test]
+    fn console_graphics_programs_of_a_saved_run_read() {
+        let Some(dir) = std::env::var_os("VICTORY_PX_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let mut read = 0;
+        for call in 1..=32 {
+            let blob = |w: u32| std::fs::read(dir.join(format!("1c8-{call}-w{w}.bin"))).ok();
+            for (stage, code, meta) in [(HwStage::Vs, 5, 7), (HwStage::Ps, 9, 11)] {
+                let (Some(code), Some(meta)) = (blob(code), blob(meta)) else {
+                    continue;
+                };
+                // (A program may read nothing: a pixel program of one colour.)
+                x_graphics_program(stage, &code, &meta, false).unwrap_or_else(|e| panic!("call {call} {stage:?}: {e}"));
+                read += 1;
+            }
+        }
+        assert!(read > 0, "no saved programs in {}", dir.display());
+        eprintln!("{read} console graphics programs read");
+    }
 
     const VS_CODE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
     const PS_CODE: [u8; 4] = [9, 10, 11, 12];
