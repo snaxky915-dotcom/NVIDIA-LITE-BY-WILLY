@@ -717,6 +717,76 @@ pub(crate) extern "system" fn create_native_compute(
     crate::device::unknown_pipeline::<0x218>(this, record.cast(), iid, out)
 }
 
+/// Device method 0x1c8: a graphics pipeline from the console's own compiled
+/// programs, `(this, record, iid, out)`. The record (44 words, as saved with
+/// `VICTORY_PIPELINE_X_SAVE`): the root signature; (pointer, size) of the
+/// register packet; of the pipeline metadata (the vertex input layout); of
+/// the pixel program's code and metadata; of the vertex program's code and
+/// metadata; then the other stages (none seen) and the render state.
+/// Each program goes into a container of its own
+/// (`victory_shader::emit::x_container`): parameter i of the vertex program
+/// feeds attribute i of the pixel program, as many as the packet says. The
+/// render state is not read yet: the host's defaults (as for the plain
+/// method). `VICTORY_NATIVE_GRAPHICS=1` turns it on; off, the title goes
+/// without these pipelines, as before. Only a pair whose two programs
+/// translate is handed out.
+pub(crate) extern "system" fn create_native_graphics(
+    this: This,
+    record: *const u64,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    #[cfg(windows)]
+    {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_GRAPHICS").is_some_and(|v| v == "1"))
+            && let Some([vs, ps]) = native_graphics_containers(record)
+        {
+            let (vs, ps) = (shader("vertex", &vs), shader("pixel", &ps));
+            if vs.translated().is_some() && ps.translated().is_some() {
+                static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if made == 1 || made.is_power_of_two() {
+                    tracing::warn!(made, "console native graphics pipelines made (VICTORY_NATIVE_GRAPHICS)");
+                }
+                return hand_out(vec![vs, ps], None, iid, out);
+            }
+        }
+    }
+    crate::device::unknown_pipeline::<0x1c8>(this, record.cast(), iid, out)
+}
+
+/// The vertex and pixel containers [`create_native_graphics`] makes of a
+/// record; `None` if a piece cannot be read.
+#[cfg(windows)]
+fn native_graphics_containers(record: *const u64) -> Option<[Vec<u8>; 2]> {
+    use victory_shader::native::{HwStage, X_PACKET_PARAMS, X_PACKET_PS_INPUT_ADDR};
+    let mut words = [0u8; 13 * 8];
+    if !crate::host::read_into(record.cast(), &mut words) {
+        return None;
+    }
+    let w: Vec<u64> = words.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+    let piece = |p: u64, n: u64| -> Option<Vec<u8>> {
+        if p < 0x10000 || n == 0 || n > 1 << 20 {
+            return None;
+        }
+        let mut b = vec![0u8; n as usize];
+        crate::host::read_into(p as *const u8, &mut b).then_some(b)
+    };
+    let packet = piece(w[1], w[2])?;
+    let (pc, pm, vc, vm) = (piece(w[5], w[6])?, piece(w[7], w[8])?, piece(w[9], w[10])?, piece(w[11], w[12])?);
+    let u32_at = |at: usize| packet.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let params = u32_at(X_PACKET_PARAMS)?;
+    let input_addr = u32_at(X_PACKET_PS_INPUT_ADDR)?;
+    if params > 32 {
+        return None;
+    }
+    Some([
+        victory_shader::emit::x_container(HwStage::Vs, &vc, &vm, params, input_addr),
+        victory_shader::emit::x_container(HwStage::Ps, &pc, &pm, params, input_addr),
+    ])
+}
+
 /// The container [`create_native_compute`] makes of a record; `None` if a
 /// piece cannot be read or does not look as expected.
 #[cfg(windows)]

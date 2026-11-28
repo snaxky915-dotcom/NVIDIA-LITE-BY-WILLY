@@ -2825,6 +2825,13 @@ impl HostHeap {
         self.id
     }
 
+    /// The stride shaders read for slot `index` (a dynamic one, after
+    /// [`HostHeap::raw_at`]): the vertex buffers of the console's own
+    /// graphics pipelines, indexed by vertex.
+    pub(crate) fn set_stride(&self, index: u32, stride: u32) {
+        self.write_stride(index, stride);
+    }
+
     /// Gives back `n` dynamic slots from `first` (an index [`dynamic`]
     /// returned), only if `id` matches this host heap.
     ///

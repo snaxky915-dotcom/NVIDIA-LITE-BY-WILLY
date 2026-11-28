@@ -1356,6 +1356,48 @@ impl State {
         }
     }
 
+    /// The vertex buffers the title set, as raw views in consecutive dynamic
+    /// slots of the bound view heap, each with its stride in the heap's table
+    /// of strides: the table a console graphics pipeline's vertex program
+    /// reads its vertices from (`victory_shader::native::X_VERTEX_TABLE_SLOT`).
+    /// The first slot's index; `None` without a view heap or room in it.
+    fn x_vertex_table(&mut self, list: &HostList) -> Option<u32> {
+        let n = victory_shader::native::X_VERTEX_BUFFERS;
+        let heap = match self.heaps[0] {
+            0 => None,
+            h => Some(crate::descriptor::heap(h as This)),
+        }?;
+        let host = heap.host()?;
+        let first = host.dynamic(n).or_else(|| {
+            crate::host::settle_for_fence();
+            host.dynamic(n)
+        })?;
+        self.dynamic.push((std::ptr::from_ref(heap) as usize, host.id(), first, n));
+        for k in 0..n {
+            let v = self.vertex.get(k as usize).copied().unwrap_or_default();
+            let found = (v.address != 0 && v.size != 0)
+                .then(|| crate::shadow::find_any(v.address, u64::from(v.size)))
+                .flatten();
+            let Some(s) = found else {
+                host.null_raw_at(first + k);
+                continue;
+            };
+            s.refresh(list, v.address, u64::from(v.size));
+            // SAFETY: a live buffer.
+            let base = unsafe { s.buffer.GetGPUVirtualAddress() };
+            let offset = s.gpu(v.address) - base;
+            // Raw views start on 16 bytes (and the program adds nothing).
+            if offset & 15 != 0 {
+                once!("a vertex buffer of a console graphics pipeline not on 16 bytes: it reads zeros");
+                host.null_raw_at(first + k);
+                continue;
+            }
+            host.raw_at(first + k, &s.buffer, offset, u64::from(v.size).min(s.left(v.address)));
+            host.set_stride(first + k, v.stride);
+        }
+        Some(first)
+    }
+
     /// The user-data value of a root argument, as translated shaders read
     /// it: a table's byte offset in its heap, a constant's value.
     fn user_value(&self, compute: bool, slot: u8, root: RootType, dword: u32) -> u32 {
@@ -1704,8 +1746,19 @@ impl State {
             if t.stores && crate::picked::on() && crate::picked::picks(&stage.shader, &t.picks) {
                 crate::picked::runs_in(list);
             }
-            let made = self.tables(list, &t.tables, compute);
+            let mut made = self.tables(list, &t.tables, compute);
             STORES.set(true);
+            // A console graphics pipeline's vertex program (device method
+            // 0x1c8): its table of the draw's vertex buffers.
+            if !compute && t.used.iter().any(|u| u.slot == victory_shader::native::X_VERTEX_TABLE_SLOT) {
+                match self.x_vertex_table(list) {
+                    Some(first) => made.push((victory_shader::native::X_VERTEX_TABLE_SLOT, first << 4)),
+                    None => {
+                        once!("a console graphics pipeline's draw without room for its vertex buffer table is dropped");
+                        return false;
+                    }
+                }
+            }
             if made.iter().any(|m| m.1 == u32::MAX) {
                 once!("a draw whose descriptor table found no free slots is dropped");
                 return false;
