@@ -69,6 +69,11 @@ $laptop = @{
     VICTORY_SHADOW_LIFT              = '1.0'
     VICTORY_AMBIENT                  = '1.4'
     VICTORY_AMBIENT_FLOOR            = '1.2'
+    # ambient.rs (this build): the estimate toward grey and bright texels capped lower, the title's own
+    # probe light at most 1.5x the estimate. Screenshots 02:04 vs 01:57: no orange patches on the walls.
+    VICTORY_AMBIENT_NEUTRAL          = '0.6'
+    VICTORY_AMBIENT_LAMP             = '4'
+    VICTORY_AMBIENT_MOST             = '1.5'
     # Upstream 99099e9 changed these three defaults in Play-4GB-VRAM.cmd (and 1d3507c had reverted them
     # "to restore full scene rendering"). Pinned to what every laptop run so far was measured with.
     VICTORY_CARD_AWAKE               = '1'
