@@ -2242,6 +2242,10 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
     let uploads_held_mb = crate::host::ALIVE[7].load(Relaxed) >> 20;
     let spare_scratch_mb = crate::host::ALIVE[4].load(Relaxed) >> 20;
     let staging_mb = crate::texture::live_staging_bytes() >> 20;
+    // Zero fills of textures since the start (`crate::texture::zeros`):
+    // from the one zero buffer on the card, and with an upload of their own.
+    let zero_fill_mb = crate::texture::ZEROS[1].load(Relaxed) >> 20;
+    let zero_upload_mb = crate::texture::ZEROS[3].load(Relaxed) >> 20;
     let swept_n = TARGETS_SWEPT[0].load(Relaxed);
     let swept_mb = TARGETS_SWEPT[1].load(Relaxed) >> 20;
     tracing::warn!(
@@ -2259,6 +2263,8 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
         uploads_held_mb,
         spare_scratch_mb,
         staging_mb,
+        zero_fill_mb,
+        zero_upload_mb,
         targets_swept_n = swept_n,
         targets_swept_mb = swept_mb,
         "vram breakdown (VICTORY_VRAM_STATS=1)"
