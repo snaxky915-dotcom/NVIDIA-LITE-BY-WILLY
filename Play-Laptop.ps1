@@ -69,10 +69,9 @@ $laptop = @{
     # Run 8 died at 7.1 GB shared although the guard (85%) throttled textures from 6.3 GB: guard earlier,
     # and from this build the guard also waits for the card at each present so its upload memory is freed.
     VICTORY_SHARED_GUARD_PERCENT     = '75'
-    # Console native compute pipelines (device method 0x218): ~1,000 the title went without. Tested
-    # 2026-11-27 22:44, 5.5 min idle in the cell: no crash, 12.8 fps steady (min 12.2) against 10.7
-    # (min 7.9) without them in the run after.
-    VICTORY_NATIVE_COMPUTE           = '1'
+    # Console native compute pipelines (device method 0x218): OFF. Run 9 (22:56) with them on drew a grey
+    # screen (my 22:44 A/B measured fps only, not the picture). Stays off until checked against the image.
+    VICTORY_NATIVE_COMPUTE           = '0'
     # Logs the layout of the two console pipeline methods the layer does not implement yet (few lines).
     VICTORY_PIPELINE_X_DUMP          = '1'
 }
