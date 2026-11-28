@@ -641,12 +641,10 @@ pub fn x_link(vs: &mut NativeProgram, ps: &mut NativeProgram, packet: &[u8]) -> 
 pub const X_VERTEX_TABLE_SLOT: u8 = 0xF0;
 /// The first shader register of that table's buffers.
 pub const X_VERTEX_REGISTER: u32 = 200;
-/// Vertex buffers in the table.
+/// Vertex buffers in the table. Each one's stride is the draw's: the host
+/// writes it for the buffer's view in its table of strides by heap slot
+/// (`SLOT_TABLE_STRIDES`), and the loads read it there.
 pub const X_VERTEX_BUFFERS: u32 = 8;
-/// The stride the vertex buffers' structured views are declared with: the
-/// host's views carry the draw's own (the element size the loads index by),
-/// this one only bounds the offsets inside an element.
-pub const X_VERTEX_DECLARED_STRIDE: u32 = 256;
 
 /// A vertex or pixel program of the console's own graphics pipelines (device
 /// method 0x1c8): its GFX10 code and its program metadata, both as the
@@ -691,7 +689,7 @@ pub fn x_graphics_program(stage: HwStage, code: &[u8], meta: &[u8], wave64: bool
                 root: RootType::Table,
                 table_offset_dwords: 4 * n,
                 lower_bound: X_VERTEX_REGISTER + n,
-                stride: X_VERTEX_DECLARED_STRIDE,
+                stride: 0,
                 dwords: 4,
                 user_data: 0,
                 slot: X_VERTEX_TABLE_SLOT,

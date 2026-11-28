@@ -11740,6 +11740,25 @@ impl<'a> Lower<'a> {
         // element's byte. (Also tells the host this shader reads such
         // buffers.)
         let mut index = index;
+        // A vertex buffer of a console graphics pipeline's own table
+        // (`native::X_VERTEX_TABLE_SLOT`), read by vertex index: the element
+        // size is the draw's stride, which the host writes for the view's
+        // heap slot in its table of strides; a raw access at the byte.
+        if let Some(element) = index
+            && let Source::Loaded { load, .. } = src
+            && self
+                .scalar
+                .get(load)
+                .and_then(|a| self.x.native.layout.get(a.param))
+                .is_some_and(|p| p.slot == crate::native::X_VERTEX_TABLE_SLOT)
+        {
+            let word = self.slot_word(src, true)?.ok_or("a vertex buffer without its stride")?;
+            let bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
+            let stride = self.s.m.bin(c, Bin::And, word, bits);
+            let at = self.s.m.bin(c, Bin::Mul, element, stride);
+            off = self.s.m.bin(c, Bin::Add, at, off);
+            index = None;
+        }
         if let Some(stride) = self.slot_stride(src)?
             && let Some(element) = index
             && !typed
