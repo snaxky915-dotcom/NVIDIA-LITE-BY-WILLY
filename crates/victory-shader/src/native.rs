@@ -523,6 +523,13 @@ pub fn fspx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
 /// program's metadata). Records as [`fspx_program`] reads them.
 pub const X_GRAPHICS_RECORDS: usize = 0x10;
 
+/// In a 0x1c8 record's register packet (its first piece), the number of
+/// parameters linking the two programs. Read off 28 saved pipelines: the
+/// record's pixel program (pieces at words 5-8) interpolates attributes
+/// `0..n` and its vertex program (words 9-12) exports the position and
+/// `param0..param{n-1}`; attribute i is parameter i.
+pub const X_PACKET_PARAMS: usize = 0x5c;
+
 /// A vertex or pixel program of the console's own graphics pipelines (device
 /// method 0x1c8): its GFX10 code and its program metadata, both as the
 /// pipeline's record points to them. The root layout and the resources it
@@ -978,7 +985,7 @@ mod tests {
         let mut read = 0;
         for call in 1..=32 {
             let blob = |w: u32| std::fs::read(dir.join(format!("1c8-{call}-w{w}.bin"))).ok();
-            for (stage, code, meta) in [(HwStage::Vs, 5, 7), (HwStage::Ps, 9, 11)] {
+            for (stage, code, meta) in [(HwStage::Ps, 5, 7), (HwStage::Vs, 9, 11)] {
                 let (Some(code), Some(meta)) = (blob(code), blob(meta)) else {
                     continue;
                 };
@@ -1008,6 +1015,47 @@ mod tests {
             layouts += 1;
         }
         eprintln!("{layouts} console input layouts read");
+        // What the vertex program exports as parameters and the pixel
+        // program interpolates, against two words of the register packet.
+        use crate::gfx10::{Fields, Operand};
+        for call in 1..=32 {
+            let (Some(vs), Some(ps), Some(packet)) = (
+                std::fs::read(dir.join(format!("1c8-{call}-w9.bin"))).ok(),
+                std::fs::read(dir.join(format!("1c8-{call}-w5.bin"))).ok(),
+                std::fs::read(dir.join(format!("1c8-{call}-w1.bin"))).ok(),
+            ) else {
+                continue;
+            };
+            let mut params = std::collections::BTreeSet::new();
+            let decoded = crate::gfx10::decode(&vs); if let Err(e) = &decoded { eprintln!("call {call}: vs decode: {e}"); } for i in decoded.unwrap_or_default() {
+                if let Fields::Exp { target, .. } = i.fields(false) {
+                    params.insert(target);
+                }
+            }
+            let mut attrs = std::collections::BTreeSet::new();
+            for i in crate::gfx10::decode(&ps).unwrap_or_default() {
+                let f = i.fields(false);
+                let mut note = |o: &Operand| {
+                    if let Operand::Attr { index, .. } = o {
+                        attrs.insert(*index);
+                    }
+                };
+                match &f {
+                    Fields::Vintrp { attr, .. } => note(attr),
+                    Fields::Valu(v) => v.src.iter().for_each(&mut note),
+                    _ => {}
+                }
+            }
+            // Exported: the position (12) and parameters 32.. (param0..).
+            // Interpolated: attributes 0..: parameter i feeds attribute i,
+            // as many as the packet's word at 0x5c says.
+            let count = u32_at(&packet, 0x5c).unwrap() as u8;
+            let want: std::collections::BTreeSet<u8> = (0..count).collect();
+            let exported: std::collections::BTreeSet<u8> = params.iter().filter(|&&t| t >= 32).map(|t| t - 32).collect();
+            assert!(params.contains(&12), "call {call}: no position export");
+            assert_eq!(exported, want, "call {call}: parameters");
+            assert_eq!(attrs, want, "call {call}: attributes");
+        }
     }
 
     const VS_CODE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
