@@ -7711,7 +7711,10 @@ impl<'a> Lower<'a> {
             .m
             .i32((offset as i32 as u32).wrapping_add(4 * u32::from(first)));
         at = self.s.m.bin(c, Bin::Add, at, k);
-        let shift = self.s.m.i32(if sampler { 4 } else { 5 });
+        // (The vertex buffer table of a console graphics pipeline holds 16-byte
+        // buffer descriptors: its user value is the first host slot times 16.)
+        let x_vertex = self.x.native.layout.get(a.param).is_some_and(|p| p.slot == crate::native::X_VERTEX_TABLE_SLOT);
+        let shift = self.s.m.i32(if sampler || x_vertex { 4 } else { 5 });
         Ok(self.s.m.bin(c, Bin::LShr, at, shift))
     }
 
@@ -7751,7 +7754,10 @@ impl<'a> Lower<'a> {
             let so = self.operand(li, soffset)?;
             addr = self.s.m.bin(c, Bin::Add, addr, so);
         }
-        let shift = self.s.m.i32(if sampler { 4 } else { 5 });
+        // (The vertex buffer table of a console graphics pipeline holds 16-byte
+        // buffer descriptors: its user value is the first host slot times 16.)
+        let x_vertex = self.x.native.layout.get(a.param).is_some_and(|p| p.slot == crate::native::X_VERTEX_TABLE_SLOT);
+        let shift = self.s.m.i32(if sampler || x_vertex { 4 } else { 5 });
         Ok(self.s.m.bin(c, Bin::LShr, addr, shift))
     }
 
