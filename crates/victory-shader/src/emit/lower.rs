@@ -2494,6 +2494,16 @@ impl<'a> Lower<'a> {
                     None if n >= crate::ir::PARKED => Val::I32(self.s.m.i32(0)),
                     // No wave overlaps this one (see `ordered_section`).
                     None if self.pops_collision(v) => Val::I32(self.s.m.i32(0)),
+                    // A console graphics pipeline's vertex program (it reads
+                    // its vertices from the layer's table) adds the base
+                    // vertex (s2) and start instance (s3) to the ids itself;
+                    // the host's SV_VertexID and SV_InstanceID include them.
+                    None if (2..=3).contains(&n)
+                        && self.x.native.stage == crate::native::HwStage::Vs
+                        && self.x.native.layout.iter().any(|p| p.slot == crate::native::X_VERTEX_TABLE_SLOT) =>
+                    {
+                        Val::I32(self.s.m.i32(0))
+                    }
                     None => Val::Missing("a hardware SGPR input"),
                 },
                 Reg::Scc => Val::Missing("SCC on entry"),
@@ -12018,9 +12028,21 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         if let Some(f) = *format {
-            if index.is_some() {
-                return Err("a typed-format load by index");
-            }
+            // By index (a vertex buffer the console's own vertex programs read
+            // with `idxen`): the byte is index times the buffer's stride plus
+            // the offset, in the buffer taken as raw bytes.
+            let off = match index {
+                Some(index) => {
+                    let stride = used.map_or(0, |u| u.stride);
+                    if stride == 0 {
+                        return Err("a typed-format load by index of unknown stride");
+                    }
+                    let k = self.s.m.i32(stride);
+                    let at = self.s.m.bin(c, Bin::Mul, index, k);
+                    self.s.m.bin(c, Bin::Add, at, off)
+                }
+                None => off,
+            };
             let h = self.handle(site, src, false, (11 | u, 0))?;
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
@@ -12143,7 +12165,12 @@ impl<'a> Lower<'a> {
             .exports
             .get(&(b, i))
             .ok_or("an export I/O raising did not see")?;
-        if e.compressed {
+        // Two f16 values a dword: only render targets (the console's own
+        // pixel programs export FP16 targets that way, without an export
+        // patch to 32 bits): channel c is the low (even c) or high half of
+        // the dword the decoder put in `values[c]`.
+        let compressed_color = e.compressed && matches!(e.target, Target::Color(_));
+        if e.compressed && !compressed_color {
             return Err("a compressed export");
         }
         let guard = self.guard(b, i)?;
@@ -12275,7 +12302,7 @@ impl<'a> Lower<'a> {
                 Target::Primitive => return Err("a primitive export"),
             };
             if let Some((id, col)) = found {
-                stores.push((id, col, value, None));
+                stores.push((id, col, value, compressed_color.then_some(ch % 2 == 1)));
             }
         }
         fn elements<'l>(l: &'l mut Lower, primitive: bool) -> &'l mut Vec<SigElement> {

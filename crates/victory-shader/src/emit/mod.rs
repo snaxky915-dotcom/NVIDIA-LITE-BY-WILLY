@@ -81,7 +81,7 @@
 //!   It binds nothing.
 
 mod bitcode;
-mod container;
+pub(crate) mod container;
 #[cfg(all(test, windows))]
 mod cube_lod_tests;
 #[cfg(all(test, windows))]
@@ -427,6 +427,26 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     let io = io::raise(&p, &native)?;
     let st = st?;
     emit(&c, &native, &p, &st, &io, &res)
+}
+
+/// Translates a native program that came without a container (the console's
+/// own graphics pipelines, device method 0x1c8), with the input and output
+/// signatures given in place of the container's `ISG1`/`OSG1`.
+pub(crate) fn translate_native(
+    native: &NativeProgram,
+    inputs: &[container::SigElement],
+    outputs: &[container::SigElement],
+) -> Result<HostShader, ShaderError> {
+    let isg1 = container::signature(inputs, true);
+    let osg1 = container::signature(outputs, false);
+    let bytes = crate::dxbc::build(&[(FourCC::ISG1, &isg1), (FourCC::OSG1, &osg1)]);
+    let c = Container::parse(&bytes)?;
+    let p = crate::spill::build(native)?;
+    let st = structure::structure(&p);
+    let res = resource::track(&p, &native.layout, native.stage, st.as_ref().ok())?;
+    let io = io::raise(&p, native)?;
+    let st = st?;
+    emit(&c, native, &p, &st, &io, &res)
 }
 
 /// Emits a program whose earlier stages already ran.

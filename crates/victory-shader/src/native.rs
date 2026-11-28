@@ -530,6 +530,57 @@ pub const X_GRAPHICS_RECORDS: usize = 0x10;
 /// `param0..param{n-1}`; attribute i is parameter i.
 pub const X_PACKET_PARAMS: usize = 0x5c;
 
+/// In the register packet: the pixel program's input VGPRs
+/// (`SPI_PS_INPUT_ADDR`; 0x2, perspective centre, in most saved pipelines).
+pub const X_PACKET_PS_INPUT_ADDR: usize = 0x58;
+
+/// Gives the vertex program of a 0x1c8 record the stride of vertex buffer
+/// `slot` of its table (its loads index the buffer by vertex): the pipeline
+/// metadata's ([`x_input_layout`]).
+pub fn x_vertex_stride(vs: &mut NativeProgram, slot: u32, stride: u32) {
+    for u in &mut vs.used {
+        if u.slot == X_VERTEX_TABLE_SLOT && u.table_offset_dwords == 4 * slot {
+            u.stride = stride;
+        }
+    }
+}
+
+/// Links a 0x1c8 record's two programs as its packet says: parameter i of the
+/// vertex program is attribute i of the pixel program, a float4 each, in
+/// signature row i + 1 of the vertex outputs (row 0 the position) and row i
+/// of the pixel inputs.
+pub fn x_link(vs: &mut NativeProgram, ps: &mut NativeProgram, packet: &[u8]) -> Result<u8, ShaderError> {
+    let n = u32_at(packet, X_PACKET_PARAMS)?;
+    if n > 32 {
+        return Err(Malformed("implausible console parameter count"));
+    }
+    let n = n as u8;
+    vs.io = StageIo::Vs {
+        inputs: Vec::new(),
+        outputs: (0..n)
+            .map(|i| VsOutput { usage: Usage::Generic, row: i + 1, param: i, fp16: false, pack2: false })
+            .collect(),
+    };
+    ps.io = StageIo::Ps {
+        inputs: (0..n)
+            .map(|i| PsInput {
+                usage: Usage::Generic,
+                row: i,
+                mask: 0xF,
+                attr: i,
+                flat: false,
+                fp16: false,
+                pack2: false,
+                row2: 0,
+            })
+            .collect(),
+        input_addr: u32_at(packet, X_PACKET_PS_INPUT_ADDR)?,
+        db_shader_control: 0,
+        patches: Vec::new(),
+    };
+    Ok(n)
+}
+
 /// The root slot of the layer's own table of vertex buffer descriptors for a
 /// 0x1c8 vertex program (past any slot of a title's root signature).
 pub const X_VERTEX_TABLE_SLOT: u8 = 0xF0;
@@ -1072,6 +1123,48 @@ mod tests {
         }
         for (k, n) in &stops {
             eprintln!("{n:3} {k}");
+        }
+        // The whole translation of each linked pair.
+        use crate::emit::container::SigElement;
+        let el = |name: &str, index: u32, kind: u8, row: u32| SigElement {
+            name: name.into(),
+            index,
+            kind,
+            comp: 9,
+            interp: 0,
+            row: Some(row),
+            col: 0,
+            cols: 4,
+            usage: 0,
+            half: false,
+        };
+        let mut done: std::collections::BTreeMap<String, u32> = Default::default();
+        for call in 1..=32 {
+            let blob = |w: u32| std::fs::read(dir.join(format!("1c8-{call}-w{w}.bin"))).ok();
+            let (Some(pc), Some(pm), Some(vc), Some(vm), Some(packet), Some(layout)) = (blob(5), blob(7), blob(9), blob(11), blob(1), blob(3)) else {
+                continue;
+            };
+            let mut ps = x_graphics_program(HwStage::Ps, &pc, &pm, false).unwrap();
+            let mut vs = x_graphics_program(HwStage::Vs, &vc, &vm, false).unwrap();
+            let n = u32::from(x_link(&mut vs, &mut ps, &packet).unwrap());
+            // (The stride is not in the metadata: the host gives it. 28 for the test.)
+            let _ = &layout;
+            x_vertex_stride(&mut vs, 0, 28);
+            let mut vs_out = vec![el("SV_Position", 0, 3, 0)];
+            vs_out.extend((0..n).map(|i| el("TEXCOORD", i, 0, i + 1)));
+            let ps_in: Vec<_> = (0..n).map(|i| el("TEXCOORD", i, 0, i)).collect();
+            let mut target = el("SV_Target", 0, 16, 0);
+            target.usage = 15;
+            for (what, r) in [
+                ("Vs", crate::emit::translate_native(&vs, &[], &vs_out)),
+                ("Ps", crate::emit::translate_native(&ps, &ps_in, &[target])),
+            ] {
+                let key = format!("{what}: {}", r.map_or_else(|e| e.to_string(), |_| "translated".into()));
+                *done.entry(key).or_default() += 1;
+            }
+        }
+        for (k, n) in &done {
+            eprintln!("translate {n:3} {k}");
         }
         // What the vertex program exports as parameters and the pixel
         // program interpolates, against two words of the register packet.
