@@ -39,8 +39,11 @@ if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = '0.4' }
 # launcher's 94% texture room, so frames stalled on PCIe reads. Keep textures to 75% and reserve what the
 # render targets measured (~1.07 GB) plus headroom.
 $laptop = @{
-    VICTORY_TEXTURE_ROOM_PERCENT     = '75'
-    VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1400'
+    # Run 5 (21:40): with 800 MB of buffers on the card, 75% + 1400 MB kept for targets left the texture
+    # queue "no room" at 3.7 of 5.15 GB used (3,040 textures waiting: untextured models). The targets
+    # measure ~940 MB, so keep 1000 and let textures fill to 88%.
+    VICTORY_TEXTURE_ROOM_PERCENT     = '88'
+    VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1000'
     VICTORY_TEXTURE_STAGE_MB         = '128'
     # Run 4 (21:32): the card held only 3.65 of its 5.15 GB while 4.6 GB sat in shared (PC) memory and the
     # GPU was 99% busy, i.e. waiting on PCIe reads. 768 MB of title buffers on the card instead of 256.
