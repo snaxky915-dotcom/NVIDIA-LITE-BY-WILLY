@@ -51,7 +51,7 @@ $laptop = @{
     # 7.1 of its 7.4 GB budget in a cutscene and the device was removed (no TDR). 80% keeps ~4.4 GB.
     VICTORY_TEXTURE_ROOM_PERCENT     = '80'
     VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1000'
-    VICTORY_TEXTURE_STAGE_MB         = '128'
+    VICTORY_TEXTURE_STAGE_MB         = '64'
     # Run 4 (21:32): the card held only 3.65 of its 5.15 GB while 4.6 GB sat in shared (PC) memory and the
     # GPU was 99% busy, i.e. waiting on PCIe reads. 768 MB of title buffers on the card took the cell from
     # ~6 to ~11 fps (run 6). Run 7: still 4.5 GB shared and the card busy regardless of resolution, with
@@ -74,6 +74,12 @@ $laptop = @{
     VICTORY_CARD_AWAKE               = '1'
     VICTORY_PORT_CONSTANTS_ORDER_ALONE = '1'
     VICTORY_BVH_COPY                 = '1'
+    # Run 012413 (05:38) died again at 6.7 of 7.4 GB shared with held uploads at 0 MB and zero fills at
+    # 67 MB in all: the swings (5.7 -> 6.9 GB in 15 s) are the title-memory windows and other short-lived
+    # copies. Upstream's 8 GB RAM profile values: windows let go sooner, fewer spare and dynamic slots.
+    VICTORY_WINDOW_IDLE_MS           = '1500'
+    VICTORY_SEND_SPARE_MB            = '16'
+    VICTORY_DYNAMIC_SLOTS            = '262144'
     # Run 8 died at 7.1 GB shared although the guard (85%) throttled textures from 6.3 GB: guard earlier,
     # and from this build the guard also waits for the card at each present so its upload memory is freed.
     VICTORY_SHARED_GUARD_PERCENT     = '75'
