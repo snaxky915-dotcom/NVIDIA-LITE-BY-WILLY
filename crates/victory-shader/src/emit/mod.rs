@@ -429,24 +429,54 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     emit(&c, &native, &p, &st, &io, &res)
 }
 
-/// Translates a native program that came without a container (the console's
-/// own graphics pipelines, device method 0x1c8), with the input and output
-/// signatures given in place of the container's `ISG1`/`OSG1`.
-pub(crate) fn translate_native(
-    native: &NativeProgram,
-    inputs: &[container::SigElement],
-    outputs: &[container::SigElement],
-) -> Result<HostShader, ShaderError> {
-    let isg1 = container::signature(inputs, true);
-    let osg1 = container::signature(outputs, false);
-    let bytes = crate::dxbc::build(&[(FourCC::ISG1, &isg1), (FourCC::OSG1, &osg1)]);
-    let c = Container::parse(&bytes)?;
-    let p = crate::spill::build(native)?;
-    let st = structure::structure(&p);
-    let res = resource::track(&p, &native.layout, native.stage, st.as_ref().ok())?;
-    let io = io::raise(&p, native)?;
-    let st = st?;
-    emit(&c, native, &p, &st, &io, &res)
+/// The container of one program of the console's own graphics pipelines
+/// (device method 0x1c8): its `FSGX` blob ([`crate::native::fsgx`]) in an
+/// `ACCC` part, and the signatures that link the pair: the vertex program
+/// outputs the position (row 0) and `TEXCOORD<i>` (row i + 1, parameter i);
+/// the pixel program reads `TEXCOORD<i>` (row i, attribute i), and the
+/// position when its input VGPRs include it, and writes `SV_Target<n>` for
+/// each render target its code exports to.
+pub fn x_container(stage: HwStage, code: &[u8], meta: &[u8], params: u32, input_addr: u32) -> Vec<u8> {
+    use container::SigElement;
+    let el = |name: &str, index: u32, kind: u8, row: u32| SigElement {
+        name: name.into(),
+        index,
+        kind,
+        comp: 9,
+        interp: 0,
+        row: Some(row),
+        col: 0,
+        cols: 4,
+        usage: 0,
+        half: false,
+    };
+    let (inputs, outputs) = if stage == HwStage::Vs {
+        let mut out = vec![el("SV_Position", 0, 3, 0)];
+        out.extend((0..params).map(|i| el("TEXCOORD", i, 0, i + 1)));
+        (Vec::new(), out)
+    } else {
+        let mut ins: Vec<SigElement> = (0..params).map(|i| el("TEXCOORD", i, 0, i)).collect();
+        if input_addr & 0xF00 != 0 {
+            ins.push(el("SV_Position", 0, 3, params));
+        }
+        let mut targets = [false; 8];
+        for i in crate::gfx10::decode(code).unwrap_or_default() {
+            if let crate::gfx10::Fields::Exp { target, .. } = i.fields(false)
+                && target < 8
+            {
+                targets[usize::from(target)] = true;
+            }
+        }
+        let outs = (0..8u32)
+            .filter(|&n| targets[n as usize])
+            .map(|n| SigElement { usage: 15, ..el("SV_Target", n, 16, n) })
+            .collect();
+        (ins, outs)
+    };
+    let blob = crate::native::fsgx(stage, code, meta, params, input_addr);
+    let isg1 = container::signature(&inputs, true);
+    let osg1 = container::signature(&outputs, false);
+    crate::dxbc::build(&[(FourCC::ACCC, &blob), (FourCC::ISG1, &isg1), (FourCC::OSG1, &osg1)])
 }
 
 /// Emits a program whose earlier stages already ran.

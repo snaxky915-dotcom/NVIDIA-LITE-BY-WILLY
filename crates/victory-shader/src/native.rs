@@ -427,6 +427,9 @@ pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
     if part.starts_with(b"FSPX") {
         return Ok(vec![fspx_program(part)?]);
     }
+    if part.starts_with(FSGX_MAGIC) {
+        return Ok(vec![fsgx_program(part)?]);
+    }
     if part.get(XDAT_OFFSET..XDAT_OFFSET + 4) != Some(b"XDAT") {
         return Ok(Vec::new());
     }
@@ -534,6 +537,58 @@ pub const X_PACKET_PARAMS: usize = 0x5c;
 /// (`SPI_PS_INPUT_ADDR`; 0x2, perspective centre, in most saved pipelines).
 pub const X_PACKET_PS_INPUT_ADDR: usize = 0x58;
 
+/// The layer's own blob for one program of a 0x1c8 record, in an `ACCC`
+/// part (`emit::x_container` makes the container, with the signatures):
+/// "FSGX", u32 version 1, u32 stage (4 vertex, 5 pixel), u32 parameters,
+/// u32 `SPI_PS_INPUT_ADDR`, u32 code bytes, u32 metadata bytes, the code,
+/// the metadata.
+pub const FSGX_MAGIC: &[u8; 4] = b"FSGX";
+
+/// The program an `FSGX` blob holds, linked as [`x_link`] links it.
+fn fsgx_program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
+    if u32_at(part, 4)? != 1 {
+        return Err(Malformed("unknown FSGX version"));
+    }
+    let stage = match u32_at(part, 8)? {
+        4 => HwStage::Vs,
+        5 => HwStage::Ps,
+        _ => return Err(Malformed("an FSGX program of another stage")),
+    };
+    let n = u32_at(part, 12)?;
+    if n > 32 {
+        return Err(Malformed("implausible FSGX parameter count"));
+    }
+    let input_addr = u32_at(part, 16)?;
+    let (code_len, meta_len) = (u32_at(part, 20)? as usize, u32_at(part, 24)? as usize);
+    let code = part.get(28..28 + code_len).ok_or(Malformed("FSGX code out of bounds"))?;
+    let meta = part
+        .get(28 + code_len..28 + code_len + meta_len)
+        .ok_or(Malformed("FSGX metadata out of bounds"))?;
+    let mut p = x_graphics_program(stage, code, meta, false)?;
+    let mut packet = vec![0u8; X_PACKET_PARAMS + 4];
+    packet[X_PACKET_PARAMS..].copy_from_slice(&n.to_le_bytes());
+    packet[X_PACKET_PS_INPUT_ADDR..X_PACKET_PS_INPUT_ADDR + 4].copy_from_slice(&input_addr.to_le_bytes());
+    let mut other = p.clone();
+    match stage {
+        HwStage::Vs => x_link(&mut p, &mut other, &packet)?,
+        _ => x_link(&mut other, &mut p, &packet)?,
+    };
+    Ok(p)
+}
+
+/// The `FSGX` blob of one program of a 0x1c8 record.
+pub fn fsgx(stage: HwStage, code: &[u8], meta: &[u8], params: u32, input_addr: u32) -> Vec<u8> {
+    let mut b = Vec::with_capacity(28 + code.len() + meta.len());
+    b.extend_from_slice(FSGX_MAGIC);
+    let stage = if stage == HwStage::Vs { 4u32 } else { 5 };
+    for v in [1u32, stage, params, input_addr, code.len() as u32, meta.len() as u32] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(code);
+    b.extend_from_slice(meta);
+    b
+}
+
 /// Gives the vertex program of a 0x1c8 record the stride of vertex buffer
 /// `slot` of its table (its loads index the buffer by vertex): the pipeline
 /// metadata's ([`x_input_layout`]).
@@ -588,6 +643,10 @@ pub const X_VERTEX_TABLE_SLOT: u8 = 0xF0;
 pub const X_VERTEX_REGISTER: u32 = 200;
 /// Vertex buffers in the table.
 pub const X_VERTEX_BUFFERS: u32 = 8;
+/// The stride the vertex buffers' structured views are declared with: the
+/// host's views carry the draw's own (the element size the loads index by),
+/// this one only bounds the offsets inside an element.
+pub const X_VERTEX_DECLARED_STRIDE: u32 = 256;
 
 /// A vertex or pixel program of the console's own graphics pipelines (device
 /// method 0x1c8): its GFX10 code and its program metadata, both as the
@@ -632,7 +691,7 @@ pub fn x_graphics_program(stage: HwStage, code: &[u8], meta: &[u8], wave64: bool
                 root: RootType::Table,
                 table_offset_dwords: 4 * n,
                 lower_bound: X_VERTEX_REGISTER + n,
-                stride: 0,
+                stride: X_VERTEX_DECLARED_STRIDE,
                 dwords: 4,
                 user_data: 0,
                 slot: X_VERTEX_TABLE_SLOT,
@@ -1125,19 +1184,6 @@ mod tests {
             eprintln!("{n:3} {k}");
         }
         // The whole translation of each linked pair.
-        use crate::emit::container::SigElement;
-        let el = |name: &str, index: u32, kind: u8, row: u32| SigElement {
-            name: name.into(),
-            index,
-            kind,
-            comp: 9,
-            interp: 0,
-            row: Some(row),
-            col: 0,
-            cols: 4,
-            usage: 0,
-            half: false,
-        };
         let mut done: std::collections::BTreeMap<String, u32> = Default::default();
         for call in 1..=32 {
             let blob = |w: u32| std::fs::read(dir.join(format!("1c8-{call}-w{w}.bin"))).ok();
@@ -1147,17 +1193,11 @@ mod tests {
             let mut ps = x_graphics_program(HwStage::Ps, &pc, &pm, false).unwrap();
             let mut vs = x_graphics_program(HwStage::Vs, &vc, &vm, false).unwrap();
             let n = u32::from(x_link(&mut vs, &mut ps, &packet).unwrap());
-            // (The stride is not in the metadata: the host gives it. 28 for the test.)
-            let _ = &layout;
-            x_vertex_stride(&mut vs, 0, 28);
-            let mut vs_out = vec![el("SV_Position", 0, 3, 0)];
-            vs_out.extend((0..n).map(|i| el("TEXCOORD", i, 0, i + 1)));
-            let ps_in: Vec<_> = (0..n).map(|i| el("TEXCOORD", i, 0, i)).collect();
-            let mut target = el("SV_Target", 0, 16, 0);
-            target.usage = 15;
+            let _ = (&layout, &vs, &ps);
+            let input_addr = u32_at(&packet, X_PACKET_PS_INPUT_ADDR).unwrap();
             for (what, r) in [
-                ("Vs", crate::emit::translate_native(&vs, &[], &vs_out)),
-                ("Ps", crate::emit::translate_native(&ps, &ps_in, &[target])),
+                ("Vs", crate::emit::translate(&crate::emit::x_container(HwStage::Vs, &vc, &vm, n, input_addr))),
+                ("Ps", crate::emit::translate(&crate::emit::x_container(HwStage::Ps, &pc, &pm, n, input_addr))),
             ] {
                 let key = format!("{what}: {}", r.map_or_else(|e| e.to_string(), |_| "translated".into()));
                 *done.entry(key).or_default() += 1;

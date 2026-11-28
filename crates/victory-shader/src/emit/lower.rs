@@ -6822,7 +6822,10 @@ impl<'a> Lower<'a> {
     // shortcut: the descriptor's channel swizzle is taken as the identity
     // (it is for raw views and the descriptors code builds), elements of 4
     // bytes or more as dword-aligned.
-    fn format_load(&mut self, h: V, off: V, format: u8, channels: u32) -> Result<Vec<V>, Why> {
+    /// A typed-format load of `channels` from a raw buffer at byte `off`, or
+    /// of a structured buffer's element `index` when given (`off` then the byte in the element; the element's size is the
+    /// view's stride).
+    fn format_load_at(&mut self, h: V, index: Option<V>, off: V, format: u8, channels: u32) -> Result<Vec<V>, Why> {
         let (bits, numeric) = buffer_format(format).ok_or("a buffer format")?;
         let c = self.cur;
         let total: u32 = bits.iter().sum();
@@ -6835,7 +6838,10 @@ impl<'a> Lower<'a> {
                 Attr::ReadOnly,
                 l.s.t.res_ret,
                 139,
-                &[h, at, u, mask, align],
+                &match index {
+                    Some(i) => [h, i, at, mask, align],
+                    None => [h, at, u, mask, align],
+                },
             );
             (0..n)
                 .map(|k| {
@@ -12029,25 +12035,23 @@ impl<'a> Lower<'a> {
         }
         if let Some(f) = *format {
             // By index (a vertex buffer the console's own vertex programs read
-            // with `idxen`): the byte is index times the buffer's stride plus
-            // the offset, in the buffer taken as raw bytes.
-            let off = match index {
+            // with `idxen`): element `index` of a structured view, `off` the
+            // byte in it; the element's size is the view's stride, which the
+            // host sets per draw (the declared one only bounds the offsets).
+            let (h, index) = match index {
                 Some(index) => {
                     let stride = used.map_or(0, |u| u.stride);
-                    if stride == 0 {
+                    if stride < 4 || !stride.is_multiple_of(4) {
                         return Err("a typed-format load by index of unknown stride");
                     }
-                    let k = self.s.m.i32(stride);
-                    let at = self.s.m.bin(c, Bin::Mul, index, k);
-                    self.s.m.bin(c, Bin::Add, at, off)
+                    (self.handle(site, src, false, (12 | u, stride))?, Some(index))
                 }
-                None => off,
+                None => (self.handle(site, src, false, (11 | u, 0))?, None),
             };
-            let h = self.handle(site, src, false, (11 | u, 0))?;
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
             };
-            let mut xs = self.format_load(h, off, f, count)?;
+            let mut xs = self.format_load_at(h, index, off, f, count)?;
             if d16 {
                 xs = self.d16_channels(f, xs)?;
             }
