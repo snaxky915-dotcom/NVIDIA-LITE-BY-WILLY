@@ -549,6 +549,65 @@ pub fn x_graphics_program(stage: HwStage, code: &[u8], meta: &[u8], wave64: bool
     Ok(NativeProgram { stage, wave64, vgprs: 256, layout, used, io: StageIo::None, code: code.to_vec() })
 }
 
+/// One vertex attribute of a console graphics pipeline's input layout: the
+/// fields of a D3D12 input element, the name inline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XInputElement {
+    pub name: String,
+    pub index: u32,
+    /// A DXGI format (6 R32G32B32_FLOAT, 16 R32G32_FLOAT, 28 R8G8B8A8_UNORM, ...).
+    pub format: u32,
+    pub slot: u32,
+    pub offset: u32,
+    /// 0 per vertex, 1 per instance.
+    pub class: u32,
+    pub step: u32,
+}
+
+/// Where the input element count and the first element sit in a console
+/// graphics pipeline's metadata (the record's third piece, 0xbc bytes seen).
+const X_LAYOUT_COUNT: usize = 0x4c;
+const X_LAYOUT_FIRST: usize = 0x50;
+/// The vertex stride of the first buffer (28 for POSITION float3, COLOR
+/// R8G8B8A8, TEXCOORD float2).
+const X_LAYOUT_STRIDE: usize = 0x10;
+
+/// The vertex input layout of a console graphics pipeline (device method
+/// 0x1c8), from its metadata: `u32 count` at 0x4c, then per element `u32`
+/// name length (with its NUL), the name, and six `u32`: semantic index, DXGI
+/// format, input slot, byte offset, input class, step rate. Also the first
+/// buffer's stride.
+pub fn x_input_layout(meta: &[u8]) -> Result<(Vec<XInputElement>, u32), ShaderError> {
+    let count = u32_at(meta, X_LAYOUT_COUNT)?;
+    if count > 32 {
+        return Err(Malformed("implausible console input element count"));
+    }
+    let mut at = X_LAYOUT_FIRST;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let len = u32_at(meta, at)? as usize;
+        if len == 0 || len > 64 {
+            return Err(Malformed("implausible console input element name"));
+        }
+        let name = meta.get(at + 4..at + 4 + len).ok_or(Malformed("console input element out of bounds"))?;
+        if name[len - 1] != 0 || !name[..len - 1].iter().all(u8::is_ascii_graphic) {
+            return Err(Malformed("console input element name is not text"));
+        }
+        let f = at + 4 + len;
+        out.push(XInputElement {
+            name: String::from_utf8_lossy(&name[..len - 1]).into_owned(),
+            index: u32_at(meta, f)?,
+            format: u32_at(meta, f + 4)?,
+            slot: u32_at(meta, f + 8)?,
+            offset: u32_at(meta, f + 12)?,
+            class: u32_at(meta, f + 16)?,
+            step: u32_at(meta, f + 20)?,
+        });
+        at = f + 24;
+    }
+    Ok((out, u32_at(meta, X_LAYOUT_STRIDE)?))
+}
+
 /// The root layout and the resources read, from the 32-byte records of a
 /// console program's metadata from `from` on (0x41 a resource, 0x42 a view
 /// declaration, 0x43 the hash and the end).
@@ -930,6 +989,25 @@ mod tests {
         }
         assert!(read > 0, "no saved programs in {}", dir.display());
         eprintln!("{read} console graphics programs read");
+        let mut layouts = 0;
+        for call in 1..=32 {
+            let Ok(meta) = std::fs::read(dir.join(format!("1c8-{call}-w3.bin"))) else {
+                continue;
+            };
+            let (elements, stride) = x_input_layout(&meta).unwrap_or_else(|e| panic!("call {call} layout: {e}"));
+            for e in &elements {
+                assert!(e.format > 0 && e.format < 200 && e.class <= 1, "call {call}: {e:?}");
+                assert!(e.offset < 256, "call {call}: {e:?}");
+            }
+            if call == 1 {
+                let names: Vec<&str> = elements.iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(names, ["POSITION", "COLOR", "TEXCOORD"]);
+                assert_eq!(elements.iter().map(|e| (e.format, e.offset)).collect::<Vec<_>>(), [(6, 0), (28, 12), (16, 16)]);
+                assert_eq!(stride, 28);
+            }
+            layouts += 1;
+        }
+        eprintln!("{layouts} console input layouts read");
     }
 
     const VS_CODE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
