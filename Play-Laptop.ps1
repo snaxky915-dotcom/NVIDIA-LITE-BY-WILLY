@@ -65,6 +65,8 @@ $laptop = @{
     VICTORY_SHADOW_LIFT              = '0.5'
     VICTORY_AMBIENT                  = '1.0'
     VICTORY_AMBIENT_FLOOR            = '0.8'
+    # Logs the layout of the two console pipeline methods the layer does not implement yet (few lines).
+    VICTORY_PIPELINE_X_DUMP          = '1'
 }
 if ($Mode -eq 'calidad') {
     # Sharper textures and a 960x540 scene. Textures compete with the buffers above for VRAM.
