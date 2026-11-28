@@ -682,9 +682,30 @@ pub(crate) extern "system" fn create_native_compute(
             // the title, told the creation failed, takes another way (run 9:
             // with ~300 such pipelines handed out the picture was all grey).
             let program = shader("compute", &container);
-            if program.translated().is_none() {
+            // `VICTORY_NATIVE_COMPUTE_SHARD=<k>/<n>`: only the programs whose
+            // hash is k modulo n, to find the ones that draw wrong by halves.
+            static SHARD: OnceLock<Option<(u64, u64)>> = OnceLock::new();
+            let shard = *SHARD.get_or_init(|| {
+                let v = std::env::var("VICTORY_NATIVE_COMPUTE_SHARD").ok()?;
+                let (k, n) = v.trim().split_once('/')?;
+                let (k, n) = (k.parse::<u64>().ok()?, n.parse::<u64>().ok()?);
+                (n > 0).then_some((k % n, n))
+            });
+            let outside = shard.is_some_and(|(k, n)| {
+                u64::from_str_radix(&program.hash, 16).map_or(true, |h| h % n != k)
+            });
+            // `VICTORY_NATIVE_COMPUTE_DENY=<hash>,...`: these are refused as
+            // before (the creation fails), to single out one that draws wrong.
+            static DENY: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+            let deny = DENY.get_or_init(|| {
+                std::env::var("VICTORY_NATIVE_COMPUTE_DENY")
+                    .map(|v| parse_skip_hashes(&v))
+                    .unwrap_or_default()
+            });
+            if outside || deny.contains(&program.hash) || program.translated().is_none() {
                 return crate::device::unknown_pipeline::<0x218>(this, record.cast(), iid, out);
             }
+            tracing::info!(hash = %program.hash, "native compute made");
             static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if made == 1 || made.is_power_of_two() {
