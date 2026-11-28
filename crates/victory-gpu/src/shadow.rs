@@ -580,6 +580,31 @@ fn window_mapped_most() -> u64 {
 /// Bytes alive of windows in card memory the CPU maps.
 static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// For the vram line: bytes of windows in card memory the CPU maps
+/// ([`window_mapped_most`]), which take nothing of the PC's memory shared
+/// with the card.
+pub(crate) fn window_mapped_bytes() -> u64 {
+    WINDOW_MAPPED_BYTES.load(Ordering::Relaxed)
+}
+
+/// The share of the card's budget, in percent, up to which windows go to
+/// card memory the CPU maps (`VICTORY_WINDOWS_BAR_PERCENT`, 50 to 95; 80
+/// unless set). Set above the texture queue's own share
+/// (`VICTORY_TEXTURE_ROOM_PERCENT`), the windows keep room the textures do
+/// not fill: on a 6 GB laptop card (budget 5,152 MB) the card sat at 83% in
+/// the world, so at 80 no window ever went there, while the windows held 5.4
+/// of 6.9 GB of shared memory when the device was removed (run
+/// 20261128-105352).
+fn window_mapped_percent() -> u64 {
+    static PERCENT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *PERCENT.get_or_init(|| {
+        std::env::var("VICTORY_WINDOWS_BAR_PERCENT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(80, |p| p.clamp(50, 95))
+    })
+}
+
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
 /// to be there ([`window_mapped_most`]).
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
@@ -589,7 +614,7 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     }
     let host = host()?;
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 10 * 8
+        && used + size > budget / 100 * window_mapped_percent()
     {
         return None;
     }

@@ -49,7 +49,8 @@ $laptop = @{
     # measure ~940 MB, so keep 1000 and let textures fill to 88%.
     # Run 6 (21:46) at 88% died like run 3: the card sat at 4.8 of 5.15 GB, shared memory climbed to
     # 7.1 of its 7.4 GB budget in a cutscene and the device was removed (no TDR). 80% keeps ~4.4 GB.
-    VICTORY_TEXTURE_ROOM_PERCENT     = '80'
+    # 72 since 2026-11-28 (was 80): leaves 72-90% of the card's budget to the windows in card memory below.
+    VICTORY_TEXTURE_ROOM_PERCENT     = '72'
     VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1000'
     VICTORY_TEXTURE_STAGE_MB         = '64'
     # Run 4 (21:32): the card held only 3.65 of its 5.15 GB while 4.6 GB sat in shared (PC) memory and the
@@ -90,6 +91,12 @@ $laptop = @{
     # make each window nearer to what is read. Back: -More @{VICTORY_WINDOW_KB='1024'; VICTORY_WINDOW_TAILS='0'}
     VICTORY_WINDOW_KB                = '256'
     VICTORY_WINDOW_TAILS             = '1'
+    # Resizable BAR is on here (nvidia-smi: BAR1 8192 MiB > 6 GB of VRAM): up to 1 GB of windows go to card
+    # memory the CPU writes directly, with no copy in shared memory, while the card is under 90% of its budget.
+    # Textures stop at 72% (above), so ~0.9 GB stays for the windows; the shared peak should drop by that much.
+    # Off: -More @{VICTORY_WINDOWS_BAR_MB='0'; VICTORY_TEXTURE_ROOM_PERCENT='80'}
+    VICTORY_WINDOWS_BAR_MB           = '1024'
+    VICTORY_WINDOWS_BAR_PERCENT      = '90'
     VICTORY_SEND_SPARE_MB            = '16'
     VICTORY_DYNAMIC_SLOTS            = '262144'
     # Run 8 died at 7.1 GB shared although the guard (85%) throttled textures from 6.3 GB: guard earlier,

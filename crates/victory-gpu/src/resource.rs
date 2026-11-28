@@ -2272,6 +2272,7 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
         zero_upload_mb,
         win_n = sc[0],
         win_mb = sc[1] >> 20,
+        win_bar_mb = crate::shadow::window_mapped_bytes() >> 20,
         buf_shared_mb = sc[3] >> 20,
         byaddr_mb = sc[5] >> 20,
         exact_mb = sc[7] >> 20,
