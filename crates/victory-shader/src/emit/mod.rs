@@ -429,6 +429,20 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     emit(&c, &native, &p, &st, &io, &res)
 }
 
+/// The render targets a pixel program's code exports to, a bit each (0 for a
+/// program that writes only depth, or nothing).
+pub fn x_exported_targets(code: &[u8]) -> u8 {
+    let mut mask = 0u8;
+    for i in crate::gfx10::decode(code).unwrap_or_default() {
+        if let crate::gfx10::Fields::Exp { target, .. } = i.fields(false)
+            && target < 8
+        {
+            mask |= 1 << target;
+        }
+    }
+    mask
+}
+
 /// The container of one program of the console's own graphics pipelines
 /// (device method 0x1c8): its `FSGX` blob ([`crate::native::fsgx`]) in an
 /// `ACCC` part, and the signatures that link the pair: the vertex program

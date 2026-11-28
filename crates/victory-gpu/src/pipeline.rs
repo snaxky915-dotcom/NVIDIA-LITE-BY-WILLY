@@ -740,7 +740,7 @@ pub(crate) extern "system" fn create_native_graphics(
     {
         static ON: OnceLock<bool> = OnceLock::new();
         if *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_GRAPHICS").is_some_and(|v| v == "1"))
-            && let Some(([vs, ps], packet)) = native_graphics_containers(record)
+            && let Some(([vs, ps], packet, exported)) = native_graphics_containers(record)
         {
             let (vs, ps, packet) = (shader("vertex", &vs), shader("pixel", &ps), packet);
             if vs.translated().is_some() && ps.translated().is_some() {
@@ -753,7 +753,10 @@ pub(crate) extern "system" fn create_native_graphics(
                 let hr = hand_out(shaders.clone(), None, iid, out);
                 // SAFETY: on success `out` holds the object just handed out.
                 if hr >= 0 && !out.is_null() && let Some(made) = unsafe { out.as_ref() } {
-                    let state = host::GraphicsState::from_x_packet(&packet);
+                    let mut state = host::GraphicsState::from_x_packet(&packet);
+                    // Targets the pixel program does not export to are not
+                    // written (a depth-only pass wrote black silhouettes).
+                    state.keep_targets(exported);
                     X_GRAPHICS.lock().unwrap_or_else(|e| e.into_inner()).insert(
                         *made as usize,
                         XGraphics { shaders, state, variants: HashMap::new() },
@@ -817,7 +820,7 @@ fn x_forget(this: This) {
 /// The vertex and pixel containers [`create_native_graphics`] makes of a
 /// record, and its register packet; `None` if a piece cannot be read.
 #[cfg(windows)]
-fn native_graphics_containers(record: *const u64) -> Option<([Vec<u8>; 2], Vec<u8>)> {
+fn native_graphics_containers(record: *const u64) -> Option<([Vec<u8>; 2], Vec<u8>, u8)> {
     use victory_shader::native::{HwStage, X_PACKET_PARAMS, X_PACKET_PS_INPUT_ADDR};
     let mut words = [0u8; 13 * 8];
     if !crate::host::read_into(record.cast(), &mut words) {
@@ -845,6 +848,7 @@ fn native_graphics_containers(record: *const u64) -> Option<([Vec<u8>; 2], Vec<u
             victory_shader::emit::x_container(HwStage::Ps, &pc, &pm, params, input_addr),
         ],
         packet,
+        victory_shader::emit::x_exported_targets(&pc),
     ))
 }
 

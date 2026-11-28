@@ -165,6 +165,16 @@ impl GraphicsState {
         g
     }
 
+    /// Writes only the render targets in `mask` (a bit each).
+    pub(crate) fn keep_targets(&mut self, mask: u8) {
+        for (n, t) in self.blend.RenderTarget.iter_mut().enumerate() {
+            if mask >> n & 1 == 0 {
+                t.RenderTargetWriteMask = 0;
+                t.BlendEnable = false.into();
+            }
+        }
+    }
+
     /// With the draw's render target and depth formats.
     pub(crate) fn with_formats(&self, targets: &[DXGI_FORMAT], depth: DXGI_FORMAT) -> GraphicsState {
         let mut g = GraphicsState {
