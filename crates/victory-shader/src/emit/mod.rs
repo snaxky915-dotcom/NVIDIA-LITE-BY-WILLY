@@ -433,8 +433,8 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
 /// (device method 0x1c8): its `FSGX` blob ([`crate::native::fsgx`]) in an
 /// `ACCC` part, and the signatures that link the pair: the vertex program
 /// outputs the position (row 0) and `TEXCOORD<i>` (row i + 1, parameter i);
-/// the pixel program reads `TEXCOORD<i>` (row i, attribute i), and the
-/// position when its input VGPRs include it, and writes `SV_Target<n>` for
+/// the pixel program reads them in the same rows (attribute i in row i + 1,
+/// the position in row 0), and writes `SV_Target<n>` for
 /// each render target its code exports to.
 pub fn x_container(stage: HwStage, code: &[u8], meta: &[u8], params: u32, input_addr: u32) -> Vec<u8> {
     use container::SigElement;
@@ -455,10 +455,11 @@ pub fn x_container(stage: HwStage, code: &[u8], meta: &[u8], params: u32, input_
         out.extend((0..params).map(|i| el("TEXCOORD", i, 0, i + 1)));
         (Vec::new(), out)
     } else {
-        let mut ins: Vec<SigElement> = (0..params).map(|i| el("TEXCOORD", i, 0, i)).collect();
-        if input_addr & 0xF00 != 0 {
-            ins.push(el("SV_Position", 0, 3, params));
-        }
+        // The same rows as the vertex outputs: the host links the two by
+        // register (row 0 the position, read or not).
+        let mut ins = vec![el("SV_Position", 0, 3, 0)];
+        ins.extend((0..params).map(|i| el("TEXCOORD", i, 0, i + 1)));
+        let _ = input_addr;
         let mut targets = [false; 8];
         for i in crate::gfx10::decode(code).unwrap_or_default() {
             if let crate::gfx10::Fields::Exp { target, .. } = i.fields(false)

@@ -602,8 +602,8 @@ pub fn x_vertex_stride(vs: &mut NativeProgram, slot: u32, stride: u32) {
 
 /// Links a 0x1c8 record's two programs as its packet says: parameter i of the
 /// vertex program is attribute i of the pixel program, a float4 each, in
-/// signature row i + 1 of the vertex outputs (row 0 the position) and row i
-/// of the pixel inputs.
+/// signature row i + 1 of both the vertex outputs and the pixel inputs (row 0
+/// the position in both: the host links the two by register).
 pub fn x_link(vs: &mut NativeProgram, ps: &mut NativeProgram, packet: &[u8]) -> Result<u8, ShaderError> {
     let n = u32_at(packet, X_PACKET_PARAMS)?;
     if n > 32 {
@@ -620,7 +620,7 @@ pub fn x_link(vs: &mut NativeProgram, ps: &mut NativeProgram, packet: &[u8]) -> 
         inputs: (0..n)
             .map(|i| PsInput {
                 usage: Usage::Generic,
-                row: i,
+                row: i + 1,
                 mask: 0xF,
                 attr: i,
                 flat: false,
