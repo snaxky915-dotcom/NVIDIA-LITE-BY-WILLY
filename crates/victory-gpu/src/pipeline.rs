@@ -740,26 +740,84 @@ pub(crate) extern "system" fn create_native_graphics(
     {
         static ON: OnceLock<bool> = OnceLock::new();
         if *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_GRAPHICS").is_some_and(|v| v == "1"))
-            && let Some([vs, ps]) = native_graphics_containers(record)
+            && let Some(([vs, ps], packet)) = native_graphics_containers(record)
         {
-            let (vs, ps) = (shader("vertex", &vs), shader("pixel", &ps));
+            let (vs, ps, packet) = (shader("vertex", &vs), shader("pixel", &ps), packet);
             if vs.translated().is_some() && ps.translated().is_some() {
                 static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if made == 1 || made.is_power_of_two() {
                     tracing::warn!(made, "console native graphics pipelines made (VICTORY_NATIVE_GRAPHICS)");
                 }
-                return hand_out(vec![vs, ps], None, iid, out);
+                let shaders = vec![vs, ps];
+                let hr = hand_out(shaders.clone(), None, iid, out);
+                // SAFETY: on success `out` holds the object just handed out.
+                if hr >= 0 && !out.is_null() && let Some(made) = unsafe { out.as_ref() } {
+                    let state = host::GraphicsState::from_x_packet(&packet);
+                    X_GRAPHICS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                        *made as usize,
+                        XGraphics { shaders, state, variants: HashMap::new() },
+                    );
+                }
+                return hr;
             }
         }
     }
     crate::device::unknown_pipeline::<0x1c8>(this, record.cast(), iid, out)
 }
 
-/// The vertex and pixel containers [`create_native_graphics`] makes of a
-/// record; `None` if a piece cannot be read.
+/// A console graphics pipeline's programs and render state, by its object:
+/// its host pipelines are made at draws, one for each set of render target
+/// and depth formats ([`x_host_pipeline`]).
 #[cfg(windows)]
-fn native_graphics_containers(record: *const u64) -> Option<[Vec<u8>; 2]> {
+struct XGraphics {
+    shaders: Vec<Arc<Shader>>,
+    state: host::GraphicsState,
+    variants: HashMap<(Vec<i32>, i32), Option<&'static host::HostPipeline>>,
+}
+
+#[cfg(windows)]
+// SAFETY: D3D12 objects and plain data; the map is behind a lock.
+unsafe impl Send for XGraphics {}
+
+#[cfg(windows)]
+static X_GRAPHICS: std::sync::LazyLock<Mutex<HashMap<usize, XGraphics>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The host pipeline of a console graphics pipeline (device method 0x1c8)
+/// for the draw's render target and depth formats, made on first use and
+/// kept (for the run). `None` for another pipeline or if it cannot be made.
+#[cfg(windows)]
+pub(crate) fn x_host_pipeline(
+    this: This,
+    targets: &[windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT],
+    depth: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+) -> Option<&'static host::HostPipeline> {
+    let mut map = X_GRAPHICS.lock().unwrap_or_else(|e| e.into_inner());
+    let x = map.get_mut(&(this as usize))?;
+    let key = (targets.iter().map(|f| f.0).collect::<Vec<_>>(), depth.0);
+    if let Some(&made) = x.variants.get(&key) {
+        return made;
+    }
+    let g = x.state.with_formats(targets, depth);
+    let made = host::HostPipeline::new(&x.shaders, Some(&g)).map(|p| &*Box::leak(Box::new(p)));
+    if made.is_none() {
+        tracing::warn!(?key, "a console graphics pipeline's host pipeline could not be made for these formats");
+    }
+    x.variants.insert(key, made);
+    made
+}
+
+/// Forgets a released pipeline's entry ([`x_host_pipeline`]).
+#[cfg(windows)]
+fn x_forget(this: This) {
+    X_GRAPHICS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(this as usize));
+}
+
+/// The vertex and pixel containers [`create_native_graphics`] makes of a
+/// record, and its register packet; `None` if a piece cannot be read.
+#[cfg(windows)]
+fn native_graphics_containers(record: *const u64) -> Option<([Vec<u8>; 2], Vec<u8>)> {
     use victory_shader::native::{HwStage, X_PACKET_PARAMS, X_PACKET_PS_INPUT_ADDR};
     let mut words = [0u8; 13 * 8];
     if !crate::host::read_into(record.cast(), &mut words) {
@@ -781,10 +839,13 @@ fn native_graphics_containers(record: *const u64) -> Option<[Vec<u8>; 2]> {
     if params > 32 {
         return None;
     }
-    Some([
-        victory_shader::emit::x_container(HwStage::Vs, &vc, &vm, params, input_addr),
-        victory_shader::emit::x_container(HwStage::Ps, &pc, &pm, params, input_addr),
-    ])
+    Some((
+        [
+            victory_shader::emit::x_container(HwStage::Vs, &vc, &vm, params, input_addr),
+            victory_shader::emit::x_container(HwStage::Ps, &pc, &pm, params, input_addr),
+        ],
+        packet,
+    ))
 }
 
 /// The container [`create_native_compute`] makes of a record; `None` if a
@@ -950,7 +1011,12 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
     object::answer(PIPELINE, iid, found, out)
 }
 extern "system" fn release(this: This) -> u32 {
-    object::release_boxed::<Pipeline>(this)
+    let left = object::release_boxed::<Pipeline>(this);
+    #[cfg(windows)]
+    if left == 0 {
+        x_forget(this);
+    }
+    left
 }
 
 /// IUnknown 3, object 4, device child 1, pipeline 3.

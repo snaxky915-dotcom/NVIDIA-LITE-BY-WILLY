@@ -1564,8 +1564,24 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
-            return false;
+        let p = match crate::pipeline::host_pipeline(self.pipeline as This) {
+            Some(p) => p,
+            // A console graphics pipeline (device method 0x1c8): made for
+            // the formats of the targets this draw renders to.
+            None => {
+                let targets: Vec<_> = self
+                    .target_handles
+                    .iter()
+                    .filter_map(|&h| crate::descriptor::rtv_record(h).and_then(|r| r.desc()).map(|d| d.Format))
+                    .collect();
+                let depth = crate::descriptor::dsv_record(self.depth_handle)
+                    .and_then(|r| r.depth_desc())
+                    .map_or(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN, |d| d.Format);
+                let Some(p) = crate::pipeline::x_host_pipeline(self.pipeline as This, &targets, depth) else {
+                    return false;
+                };
+                p
+            }
         };
         if p.compute || p.mesh != mesh {
             once!(mesh, "a draw or mesh dispatch with another kind of pipeline");

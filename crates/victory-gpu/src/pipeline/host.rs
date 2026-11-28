@@ -91,6 +91,101 @@ impl Default for GraphicsState {
     }
 }
 
+impl GraphicsState {
+    /// The render state of a console graphics pipeline (device method
+    /// 0x1c8) from its register packet, as read off saved records:
+    /// - 0xd0 + 4n: `CB_BLENDn_CONTROL` (bit 30 enable; colour source,
+    ///   function, destination at bits 0, 5, 8; alpha at 16, 21, 24; bit 29
+    ///   separate alpha). `0xE5040504`: SRC_ALPHA / INV_SRC_ALPHA.
+    /// - 0x78: `CB_TARGET_MASK` (4 bits a target).
+    /// - 0xa0: `PA_SU_SC_MODE_CNTL` (bit 0 cull front, 1 cull back, 2 front
+    ///   face clockwise).
+    /// - 0x08: taken for `DB_DEPTH_CONTROL` (bit 1 depth test, 2 depth write,
+    ///   bits 4-6 the function): 0x00100060 in every interface pipeline seen
+    ///   (no test, GEQUAL for a reversed depth).
+    ///
+    /// The render target and depth formats are not read: the draw's
+    /// ([`crate::pipeline::x_host_pipeline`]).
+    pub(crate) fn from_x_packet(packet: &[u8]) -> GraphicsState {
+        let word = |at: usize| packet.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let factor = |f: u32| match f {
+            0 => D3D12_BLEND_ZERO,
+            1 => D3D12_BLEND_ONE,
+            2 => D3D12_BLEND_SRC_COLOR,
+            3 => D3D12_BLEND_INV_SRC_COLOR,
+            4 => D3D12_BLEND_SRC_ALPHA,
+            5 => D3D12_BLEND_INV_SRC_ALPHA,
+            6 => D3D12_BLEND_DEST_ALPHA,
+            7 => D3D12_BLEND_INV_DEST_ALPHA,
+            8 => D3D12_BLEND_DEST_COLOR,
+            9 => D3D12_BLEND_INV_DEST_COLOR,
+            10 => D3D12_BLEND_SRC_ALPHA_SAT,
+            13 => D3D12_BLEND_BLEND_FACTOR,
+            14 => D3D12_BLEND_INV_BLEND_FACTOR,
+            15 => D3D12_BLEND_SRC1_COLOR,
+            16 => D3D12_BLEND_INV_SRC1_COLOR,
+            17 => D3D12_BLEND_SRC1_ALPHA,
+            18 => D3D12_BLEND_INV_SRC1_ALPHA,
+            _ => D3D12_BLEND_ONE,
+        };
+        let op = |f: u32| match f {
+            1 => D3D12_BLEND_OP_SUBTRACT,
+            2 => D3D12_BLEND_OP_MIN,
+            3 => D3D12_BLEND_OP_MAX,
+            4 => D3D12_BLEND_OP_REV_SUBTRACT,
+            _ => D3D12_BLEND_OP_ADD,
+        };
+        let mut g = GraphicsState::default();
+        let mask = word(0x78);
+        for (n, t) in g.blend.RenderTarget.iter_mut().enumerate() {
+            let c = word(0xd0 + 4 * n);
+            t.BlendEnable = (c >> 30 & 1 != 0).into();
+            t.SrcBlend = factor(c & 0x1f);
+            t.BlendOp = op(c >> 5 & 7);
+            t.DestBlend = factor(c >> 8 & 0x1f);
+            let separate = c >> 29 & 1 != 0;
+            t.SrcBlendAlpha = if separate { factor(c >> 16 & 0x1f) } else { t.SrcBlend };
+            t.BlendOpAlpha = if separate { op(c >> 21 & 7) } else { t.BlendOp };
+            t.DestBlendAlpha = if separate { factor(c >> 24 & 0x1f) } else { t.DestBlend };
+            t.RenderTargetWriteMask = (mask >> (4 * n) & 0xf) as u8;
+        }
+        g.blend.IndependentBlendEnable = true.into();
+        let mode = word(0xa0);
+        g.rasterizer.CullMode = match mode & 3 {
+            1 => D3D12_CULL_MODE_FRONT,
+            2 => D3D12_CULL_MODE_BACK,
+            _ => D3D12_CULL_MODE_NONE,
+        };
+        g.rasterizer.FrontCounterClockwise = (mode >> 2 & 1 == 0).into();
+        let depth = word(0x08);
+        g.depth.DepthEnable = (depth >> 1 & 1 != 0).into();
+        g.depth.DepthWriteMask = if depth >> 2 & 1 != 0 { D3D12_DEPTH_WRITE_MASK_ALL } else { D3D12_DEPTH_WRITE_MASK_ZERO };
+        g.depth.DepthFunc = D3D12_COMPARISON_FUNC(((depth >> 4) & 7) as i32 + 1);
+        g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        g
+    }
+
+    /// With the draw's render target and depth formats.
+    pub(crate) fn with_formats(&self, targets: &[DXGI_FORMAT], depth: DXGI_FORMAT) -> GraphicsState {
+        let mut g = GraphicsState {
+            inputs: Vec::new(),
+            names: Vec::new(),
+            ..*self
+        };
+        g.targets = D3D12_RT_FORMAT_ARRAY::default();
+        for (to, &f) in g.targets.RTFormats.iter_mut().zip(targets) {
+            *to = f;
+        }
+        g.targets.NumRenderTargets = targets.len().min(8) as u32;
+        g.depth_format = depth;
+        if depth == DXGI_FORMAT_UNKNOWN {
+            g.depth.DepthEnable = false.into();
+            g.depth.StencilEnable = false.into();
+        }
+        g
+    }
+}
+
 /// Integer render target formats: D3D12 cannot blend into them.
 fn integer_format(f: DXGI_FORMAT) -> bool {
     matches!(
