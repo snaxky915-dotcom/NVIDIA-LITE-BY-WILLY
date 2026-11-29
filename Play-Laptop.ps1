@@ -150,6 +150,10 @@ $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false))
 if ($Perfil) {
     $env:VICTORY_PROFILE = '300,900,20,' + ($log -replace '\\run-(\d+-\d+)\.log$', '\profile-$1.txt')
     Write-Host "Perfil: de 5 a 15 minutos -> $env:VICTORY_PROFILE" -ForegroundColor Cyan
+    # The sampler is only in builds with the diagnostics feature (run 023812 with the normal build wrote nothing):
+    #   cargo build --release -p victory --features diagnostics --target-dir target-diag
+    $diag = Join-Path $PSScriptRoot 'target-diag\release\victory.exe'
+    if (Test-Path $diag) { $env:VICTORY_RUNNER = $diag } else { Write-Warning "Falta $diag (compilar con --features diagnostics): el perfil no se va a escribir." }
 }
 $writer.WriteLine("# mode: $Mode" + $(if ($Perfil) { " profile: $env:VICTORY_PROFILE" } else { '' }))
 $writer.WriteLine('# extra: ' +(($More.GetEnumerator() | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
