@@ -93,6 +93,10 @@ $laptop = @{
     # (shadow.rs came_back; the squeeze past the shared guard is unchanged). Log: win_back_n / win_back_mb.
     # Back: -More @{VICTORY_WINDOW_STICKY='1'}
     VICTORY_WINDOW_STICKY            = '4'
+    # Shaders are already cached (28k translations) and the driver library (host-pipelines.bin) is made during
+    # loading, but run 021441 still built 100-600 pipelines in its first minutes in the world (1.6-5 fps).
+    # The pipeline book lists them so Precargar-Shaders.cmd (victory warm --used) can make them before a run.
+    VICTORY_PIPELINE_BOOK            = '1'
     VICTORY_WINDOW_KB                = '256'
     VICTORY_WINDOW_TAILS             = '1'
     # Resizable BAR is on here (nvidia-smi: BAR1 8192 MiB > 6 GB of VRAM): up to 1 GB of windows go to card
