@@ -84,6 +84,11 @@ $laptop = @{
     # use, not idle. Windows are cut on a 1 MiB grid, and root views keep whole 4 MiB cells, although what is
     # read lies in about half of that (shadow.rs, window()/tails()). A 256 KiB grid and tails for root views
     # make each window nearer to what is read. Back: -More @{VICTORY_WINDOW_KB='1024'; VICTORY_WINDOW_TAILS='0'}
+    # Run 20261128-234635: 285 GB of windows made and 288 GB let go in one session (the same memory copied
+    # again and again). A window made again within 10 s of being let go now waits 4x as long when idle
+    # (shadow.rs came_back; the squeeze past the shared guard is unchanged). Log: win_back_n / win_back_mb.
+    # Back: -More @{VICTORY_WINDOW_STICKY='1'}
+    VICTORY_WINDOW_STICKY            = '4'
     VICTORY_WINDOW_KB                = '256'
     VICTORY_WINDOW_TAILS             = '1'
     # Resizable BAR is on here (nvidia-smi: BAR1 8192 MiB > 6 GB of VRAM): up to 1 GB of windows go to card

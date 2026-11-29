@@ -2281,6 +2281,8 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
         exact_mb = sc[7] >> 20,
         win_made_mb = sc[9] >> 20,
         win_gone_mb = sc[11] >> 20,
+        win_back_n = crate::shadow::windows_back()[0],
+        win_back_mb = crate::shadow::windows_back()[1] >> 20,
         fetch_mb,
         squeezes,
         targets_swept_n = swept_n,

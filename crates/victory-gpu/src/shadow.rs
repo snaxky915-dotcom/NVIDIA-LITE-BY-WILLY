@@ -99,6 +99,9 @@ pub(crate) struct Shadow {
     wc: AtomicU8,
     /// A window in card memory the CPU maps ([`window_mapped_for`]).
     mapped: bool,
+    /// A window made again within [`STICKY_MS`] of being let go
+    /// ([`came_back`]): kept idle longer ([`let_go_idle`]).
+    back: bool,
     /// With `crate::inplace`: not a copy at all. `buffer` is placed in a
     /// heap opened on the title memory itself, so shaders read and write
     /// the title's own bytes and nothing is copied either way. The heap,
@@ -137,6 +140,72 @@ static SHARED_COPIES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 /// [`LET_GO`] (those let go when idle) the difference is what is alive; the
 /// two growing together is windows made again after they were let go.
 static WINDOWS_MADE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Windows made again within [`STICKY_MS`] of being let go, and their bytes:
+/// copying wasted on memory the title still reads (run 20261128-234635:
+/// 285 GB of windows made and 288 GB let go in one session).
+static WINDOWS_BACK: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// How long a window let go is remembered: one made again at the same place
+/// and size within it is a window that came back ([`came_back`]).
+const STICKY_MS: u64 = 10_000;
+
+/// When each window was let go, by (start, length), for [`came_back`].
+static LET_GO_AT: Mutex<Option<std::collections::HashMap<(u64, u64), u64>>> = Mutex::new(None);
+
+/// How many times longer a window that came back may sit idle before it is
+/// let go (`VICTORY_WINDOW_STICKY`, 4; 1: as before). Past the shared-memory
+/// guard the squeeze treats every window alike, so the guard is unchanged.
+fn sticky() -> u64 {
+    static TIMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *TIMES.get_or_init(|| {
+        std::env::var("VICTORY_WINDOW_STICKY")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(4, |n| n.clamp(1, 60))
+    })
+}
+
+/// Notes windows let go now ([`let_go_idle`]).
+fn note_let_go(keys: &[(u64, u64)], now: u64) {
+    if sticky() <= 1 || keys.is_empty() {
+        return;
+    }
+    let mut at = LET_GO_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let at = at.get_or_insert_with(std::collections::HashMap::new);
+    if at.len() > 65_536 {
+        at.retain(|_, when| now.saturating_sub(*when) < STICKY_MS);
+        if at.len() > 65_536 {
+            at.clear();
+        }
+    }
+    for key in keys {
+        at.insert(*key, now);
+    }
+}
+
+/// Whether a window about to be made at (start, len) was let go within
+/// [`STICKY_MS`]; counted in [`WINDOWS_BACK`].
+fn came_back(start: u64, len: u64) -> bool {
+    if sticky() <= 1 {
+        return false;
+    }
+    let when = {
+        let mut at = LET_GO_AT.lock().unwrap_or_else(|e| e.into_inner());
+        at.as_mut().and_then(|at| at.remove(&(start, len)))
+    };
+    let back = when.is_some_and(|when| crate::host::now_ms().saturating_sub(when) < STICKY_MS);
+    if back {
+        WINDOWS_BACK[0].fetch_add(1, Ordering::Relaxed);
+        WINDOWS_BACK[1].fetch_add(len, Ordering::Relaxed);
+    }
+    back
+}
+
+/// For the vram line: windows that came back and their bytes ([`came_back`]).
+pub(crate) fn windows_back() -> [u64; 2] {
+    [WINDOWS_BACK[0].load(Ordering::Relaxed), WINDOWS_BACK[1].load(Ordering::Relaxed)]
+}
 
 /// Whether windows are let go after two idle frames past the shared-memory
 /// guard ([`let_go_idle`]; `VICTORY_WINDOW_SQUEEZE=0`: never).
@@ -3060,22 +3129,27 @@ pub(crate) fn let_go_idle() {
         // windows' copies swung by a gigabyte in seconds. A window let go is
         // copied again at its next ask (CPU time, not a wrong picture).
         // `VICTORY_WINDOW_SQUEEZE=0`: as before.
-        let frames = if crate::residency::shared_critical() && squeeze() {
+        let squeezing = crate::residency::shared_critical() && squeeze();
+        let frames = if squeezing {
             idle_ms = 0;
             SQUEEZES.fetch_add(1, Ordering::Relaxed);
             2
         } else {
             IDLE_FRAMES
         };
+        // A window that came back ([`came_back`]) waits `sticky()` times as
+        // long, short of the squeeze: copying it again costs more than its room.
+        let back_ms = if squeezing { idle_ms } else { idle_ms.saturating_mul(sticky()) };
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
                 Arc::strong_count(s) == 1
-                    && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, frames)
+                    && crate::host::long_ago(s.used.load(Ordering::Relaxed), if s.back { back_ms } else { idle_ms }, frames)
                     && crate::host::references(&s.buffer) == 1
             })
             .map(|(key, _)| *key)
             .collect();
+        note_let_go(&idle, crate::host::now_ms());
         idle.into_iter().filter_map(|key| map.remove(&key)).collect()
     };
     if !gone.is_empty() {
@@ -3241,6 +3315,7 @@ impl Shadow {
             },
             card: None,
             window: false,
+            back: false,
             changes_only: Default::default(),
             wc: AtomicU8::new(0),
             mapped: false,
@@ -5647,6 +5722,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         let mut shadow = Shadow::new(buffer, data, gpu, start, len);
         shadow.window = true;
         shadow.mapped = true;
+        shadow.back = came_back(start, len);
         let shadow = Arc::new(shadow);
         note(&shadow);
         map.insert((start, len), shadow.clone());
@@ -5681,6 +5757,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.card = card;
+    shadow.back = came_back(start, len);
     // (Its own buffer, or its CPU's side with one on the card: in the PC's
     // memory shared with the card either way.)
     shadow.in_shared(SharedKind::Window, len);
