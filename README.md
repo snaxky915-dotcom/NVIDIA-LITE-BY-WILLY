@@ -1,54 +1,65 @@
 # NVIDIA LITE by Willy
 
-Fork of [vix0e0e/VIctory-LITE](https://github.com/vix0e0e/VIctory-LITE) (v5.2 merged) tuned for an **NVIDIA RTX 4050 Laptop 6 GB + Intel UHD (Optimus), i7-12650H, 16 GB RAM**. Same GPL-3.0-or-later license; all original credits below are kept. **No game files are included**: you need your own legally obtained dump.
+Fork de [vix0e0e/VIctory-LITE](https://github.com/vix0e0e/VIctory-LITE) (con la v5.2 incluida), ajustado para una laptop **NVIDIA RTX 4050 Laptop 6 GB + Intel UHD (Optimus), i7-12650H, 16 GB de RAM**. Usa la misma licencia GPL-3.0-or-later, y abajo están todos los créditos originales. **No incluye archivos del juego**: necesitas tu propia copia obtenida legalmente.
 
-## Quick start
+## Cómo jugar
 
-1. Build once: `cargo build --release -p victory`
-2. Double-click `Jugar-Laptop.cmd`, or run `powershell -ExecutionPolicy Bypass -File .\Play-Laptop.ps1`.
-   - Default game folder: `Desktop\mi copia de gta6`. Another one: `-GameDir "D:\MyDump"`.
-   - `-LuzVieja` older laptop lighting, `-MotionBlur` keep the game's motion blur, `-Mode calidad` 1024 px textures, `-Perfil` CPU profile, `-More @{VICTORY_X='1'}` any switch.
-3. Each run writes `logs\run-<time>.log` with the per-second fps and memory line.
+1. Compila una vez: `cargo build --release -p victory`
+2. Haz doble clic en `Jugar-Laptop.cmd`, o ejecuta `powershell -ExecutionPolicy Bypass -File .\Play-Laptop.ps1`.
+   - Carpeta del juego por defecto: `Escritorio\mi copia de gta6`. Para usar otra: `-GameDir "D:\MiCopia"`.
+   - Opciones:
+     - `-LuzVieja`: la iluminación anterior de la laptop.
+     - `-MotionBlur`: deja el motion blur del juego.
+     - `-Mode calidad`: texturas de 1024 px.
+     - `-Perfil`: mide el uso del procesador.
+     - `-More @{VICTORY_X='1'}`: cualquier otro ajuste.
+3. Cada partida guarda `logs\run-<hora>.log` con los FPS y el uso de memoria de cada segundo.
 
-## What this fork adds over VIctory LITE
+## Mejoras frente a VIctory LITE
 
-### Laptop launcher (`Play-Laptop.ps1`, `Jugar-Laptop.cmd`)
-* Wraps `Play-4GB-VRAM.cmd` unchanged and sets laptop values over it, each one measured in a logged run (the reasons are commented in the script).
-* Pins `victory.exe` to the NVIDIA card (Windows GPU preference) and `host.rs` picks the high-performance adapter explicitly, so Optimus laptops never render on the Intel iGPU.
-* Pre-launch checks: heavy background apps, pagefile on an HDD, low `TdrDelay`.
-* Turns the game's own **motion blur off** (its `settings.xml` in the save data, never the dump).
-* 960x540 scene (`RENDER_SCALE=0.5`) with 1080p UI, own upscaler and CAS sharpening.
-* Upstream v5.2 lighting plus `VICTORY_AMBIENT_NEUTRAL=0.6` to remove the red/orange cast in interiors.
+### Lanzador para laptop (`Play-Laptop.ps1`, `Jugar-Laptop.cmd`)
+* Usa `Play-4GB-VRAM.cmd` sin cambiarlo y le pone encima valores para la laptop. Cada valor se midió en una partida con registro, y el motivo está comentado en el script.
+* Obliga a `victory.exe` a usar la tarjeta NVIDIA: lo configura en las preferencias de gráficos de Windows, y además `host.rs` elige la GPU de alto rendimiento. Así nunca corre en la Intel integrada.
+* Antes de jugar, avisa si hay programas pesados abiertos, si el archivo de paginación está en un disco duro y no en un SSD, o si `TdrDelay` está bajo.
+* **Apaga el motion blur** del juego desde su `settings.xml` en los datos de guardado. Nunca toca el volcado del juego.
+* La escena se dibuja a 960x540 (`RENDER_SCALE=0.5`), con la interfaz a 1080p, reescalado propio y nitidez CAS.
+* Usa la iluminación de la v5.2 más `VICTORY_AMBIENT_NEUTRAL=0.6`, para quitar el tono rojizo de los interiores.
 
-### Fewer out-of-memory crashes on 16 GB RAM
-* **Shared-memory guard** (`VICTORY_SHARED_GUARD_PERCENT`, 75 on the laptop): throttles uploads and settles in-flight frames at present before WDDM shared GPU memory reaches its budget (the cause of the `device removed` crashes measured at 6.8-7.1 of 7.4 GB). It works together with upstream v5.2's 80/88% guard.
-* **Window squeeze**: past the guard, idle copies of title memory are released after 2 frames and swept 4x per second (`VICTORY_WINDOW_SQUEEZE=0` to turn off). 256 KiB window grid with root-view tails.
-* **Resizable BAR windows** (`VICTORY_WINDOWS_BAR_MB`, `VICTORY_WINDOWS_BAR_PERCENT`): up to 1 GB of windows go to card memory the CPU writes directly, instead of shared PC memory.
-* **One zero buffer on the card** for first texture fills instead of an upload of zeros per texture (`VICTORY_ZERO_BUFFER=0` reverts).
-* Memory line in the log split by kind (windows, buffers, by address, exact, fetch, zero fills, squeezes) to find what grows.
+### Menos cierres por falta de memoria con 16 GB de RAM
+* **Guardia de memoria compartida** (`VICTORY_SHARED_GUARD_PERCENT`, 75 en la laptop). Frena las subidas de datos y espera a que la tarjeta termine los cuadros pendientes antes de que la memoria compartida de la GPU se llene. Esa era la causa de los cierres "device removed", medidos con 6.8 a 7.1 de 7.4 GB usados. Funciona junto con la guardia de la v5.2 (80/88 %).
+* **Limpieza de ventanas**: cuando la memoria pasa la guardia, las copias de memoria del juego que no se usan se sueltan a los 2 cuadros, y se revisan 4 veces por segundo (`VICTORY_WINDOW_SQUEEZE=0` lo apaga). Las ventanas se cortan en pedazos de 256 KiB para no copiar de más.
+* **Resizable BAR** (`VICTORY_WINDOWS_BAR_MB`, `VICTORY_WINDOWS_BAR_PERCENT`): hasta 1 GB de esas copias va a la memoria de la tarjeta en vez de a la RAM del PC.
+* **Un solo búfer de ceros en la tarjeta** para el primer llenado de cada textura, en vez de subir ceros para cada una (`VICTORY_ZERO_BUFFER=0` vuelve al método anterior).
+* La línea de memoria del registro se separa por tipo (ventanas, búferes, llenados con ceros, limpiezas), para ver qué crece.
 
-### Performance
-* 1280 MB of title buffers on the card (`CARD_BUFFERS_MB`): ~6 to ~11-12 fps in the cell, since the GPU was waiting on PCIe reads.
-* Texture room and render-target reserve tuned for a 6 GB card (72% / 1000 MB).
-* Upstream's skipped heavy passes (`VICTORY_SKIP_PIPELINES`: bvh_skinning and RT light-probe) are kept.
+### Rendimiento
+* 1280 MB de búferes del juego en la tarjeta (`CARD_BUFFERS_MB`). En la celda pasó de unos 6 a 11-12 FPS, porque la GPU estaba esperando datos del PC.
+* Espacio para texturas y reserva para la imagen ajustados a una tarjeta de 6 GB (72 % / 1000 MB).
+* Se mantienen los pasos pesados que la v5 ya salta (`VICTORY_SKIP_PIPELINES`: bvh_skinning y light-probe de RT).
 
-### Lighting
-* `VICTORY_AMBIENT_NEUTRAL` (pulls the ambient estimate toward grey) and `VICTORY_AMBIENT_LAMP` (cap for bright texels) in `ambient.rs`.
-* `VICTORY_NAN_SCRUB=1`: NaN or infinite pixel colours are written as 0 (idea from snre-fluar/VIctory-RTX3050-laptop). It is part of the shader cache key.
+### Iluminación
+* `VICTORY_AMBIENT_NEUTRAL` (lleva la luz ambiente hacia el gris) y `VICTORY_AMBIENT_LAMP` (limita los puntos muy brillantes), en `ambient.rs`.
+* `VICTORY_NAN_SCRUB=1`: los píxeles con valores inválidos se dibujan negros en vez de romper la imagen. La idea viene de snre-fluar/VIctory-RTX3050-laptop.
 
-### Console-native pipelines (experimental, off by default)
-* **Device method 0x218** (native compute pipelines), `VICTORY_NATIVE_COMPUTE=1`: the record is decoded and built from the console's own GFX10 programs. Some programs still draw a grey screen, so it stays off. `_SHARD` and `_DENY` help find them.
-* **Device method 0x1c8** (native graphics pipelines), `VICTORY_NATIVE_GRAPHICS=1`: vertex/pixel programs, input layout, VS-to-PS linkage, blend/cull/depth state from the register packet, and a host vertex-buffer table with runtime strides. 28/28 vertex and 19/28 pixel programs translate. There are still black blocks in some scenes, so it stays off. `_DENY` refuses programs by hash.
-* Shader translator: `s_pack_*_b32_b16`, 1-3 channel image stores, 64-bit table root params, FP16 colour exports.
-* `VICTORY_PIPELINE_X_DUMP` / `VICTORY_PIPELINE_X_SAVE=<dir>` log and save these records for research.
+### Pipelines nativos de la consola (experimental, apagado por defecto)
+* **Método 0x218**, pipelines de cómputo nativos (`VICTORY_NATIVE_COMPUTE=1`): se decodifica el registro y se arma con los programas GFX10 de la consola. Algunos programas todavía dejan la pantalla gris, así que está apagado. `_SHARD` y `_DENY` ayudan a encontrarlos.
+* **Método 0x1c8**, pipelines gráficos nativos (`VICTORY_NATIVE_GRAPHICS=1`). Incluye:
+  * los programas de vértices y de píxeles,
+  * el formato de los vértices y la conexión entre los dos programas,
+  * el estado de mezcla, recorte y profundidad,
+  * una tabla de búferes de vértices.
+  
+  Se traducen 28 de 28 programas de vértices y 19 de 28 de píxeles. Todavía salen bloques negros en algunas escenas, así que está apagado. `_DENY` bloquea programas por su hash.
+* El traductor de shaders gana: `s_pack_*_b32_b16`, escritura de imágenes de 1 a 3 canales, tablas de 64 bits y colores FP16.
+* `VICTORY_PIPELINE_X_DUMP` y `VICTORY_PIPELINE_X_SAVE=<carpeta>` guardan estos registros para investigarlos.
 
-### Known limits
-* The game is CPU-bound on this laptop (about 10-19 fps; most of the frame is spent preparing commands).
-* A few wave64 compute shaders cannot be lowered to NVIDIA's wave32 yet.
+### Límites conocidos
+* En esta laptop el juego está limitado por el procesador: unos 10 a 19 FPS, porque la mayor parte del cuadro se va en preparar los comandos.
+* Algunos shaders de cómputo wave64 todavía no se pueden pasar a wave32 de NVIDIA.
 
 ---
 
-# VIctory LITE (original README)
+# VIctory LITE (README original, en inglés)
 
 A lightweight community fork of [VIctory](https://github.com/Marvisak/VIctory) (built on top of `codec-d/cool_fox`, `avatarmanz/VIctory-7900XTX`, `fxceless/victory-fork`, `Belobug/VIctory-Belobug-AMD`, and `crossducking/RAZDA4A-XEN`) specifically tuned to run on **4 GB VRAM GPUs and 16 GB RAM** (tested on **NVIDIA GTX 1650 4 GB + Ryzen 5 5500 + 16 GB DDR4** with Windows 11 and an SSD pagefile).
 
