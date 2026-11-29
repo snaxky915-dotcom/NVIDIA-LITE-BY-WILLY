@@ -118,7 +118,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
 pub use sampler::StaticSampler;
-pub use lower::{host_settings, set_host_max_wave, set_host_rdna, with_program};
+pub use lower::{host_settings, set_host_max_wave, set_host_rdna};
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
@@ -529,59 +529,8 @@ pub fn x_container(stage: HwStage, code: &[u8], meta: &[u8], params: u32, input_
     crate::dxbc::build(&[(FourCC::ACCC, &blob), (FourCC::ISG1, &isg1), (FourCC::OSG1, &osg1)])
 }
 
-/// The refusal of a console wave64 program that no form lowers to a 32-lane host.
-const NO_WAVE32: &str = "no wave32 lowering for this wave64 program";
-
 /// Emits a program whose earlier stages already ran.
 pub fn emit(
-    c: &Container,
-    native: &NativeProgram,
-    p: &ir::Program,
-    st: &structure::Structured,
-    io: &io::Io,
-    res: &resource::Resources,
-) -> Result<HostShader, ShaderError> {
-    let strict = emit_strict(c, native, p, st, io, res);
-    // A wave64 program no other form lowers on a 32-lane host would be dropped: try it once
-    // more in the wave-wide form ([`widen`]) the listed scene kernels already take. Only such a
-    // program, so none that translates changes. (Ported from VIctory-NVIDIA 9bba2a2: there 77
-    // of the 79 programs the title's set had refused translate so, and the lighting gets its
-    // indirect light and shadows back. Here seven were dropped on the laptop's RTX 4050, run
-    // 20261129-144649, which showed blue faces and coloured noise on clothing.)
-    let refused = matches!(&strict, Err(ShaderError::Unsupported { what, .. }) if *what == NO_WAVE32)
-        && lower::host_max_wave() == 32;
-    if refused && wide_fallback_on() && !lower::wide_fallback_skipped() && std::env::var_os("VICTORY_WAVE_WIDE").is_none() {
-        let wide = with_wide_fallback(|| emit_strict(c, native, p, st, io, res));
-        if wide.is_ok() {
-            return wide;
-        }
-    }
-    strict
-}
-
-thread_local! {
-    /// The wave-wide form as the last resort ([`with_wide_fallback`]).
-    static WIDE_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Runs `f` (a translation) with the wave-wide form on, as `VICTORY_WAVE_WIDE=1` has it for
-/// every program.
-fn with_wide_fallback<T>(f: impl FnOnce() -> T) -> T {
-    let before = WIDE_FALLBACK.replace(true);
-    let out = f();
-    WIDE_FALLBACK.set(before);
-    out
-}
-
-/// `VICTORY_WAVE_WIDE_FALLBACK=0`: a wave64 compute program no other form lowers on a 32-lane
-/// host is dropped, as before. On (the default), it is tried in the wave-wide form. Unlike
-/// `VICTORY_WAVE_WIDE=1`, the programs that translate without it are left as they are.
-fn wide_fallback_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_WIDE_FALLBACK").is_none_or(|v| v != "0"))
-}
-
-fn emit_strict(
     c: &Container,
     native: &NativeProgram,
     p: &ir::Program,
@@ -699,7 +648,7 @@ fn emit_strict(
                 [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1]
                     | [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c]
             );
-        let wide_on = WIDE_FALLBACK.get() || wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
@@ -811,7 +760,7 @@ fn emit_strict(
         if wave == Some(64) && lower::host_max_wave() == 32 {
             Err(ShaderError::Unsupported {
                 offset: 0,
-                what: NO_WAVE32,
+                what: "no wave32 lowering for this wave64 program",
             })
         } else {
             Ok(shader)

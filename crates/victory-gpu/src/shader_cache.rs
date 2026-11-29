@@ -67,8 +67,6 @@ fn build() -> [u8; 32] {
             "VICTORY_WAVE_DEEP_SKIPS",
             "VICTORY_WAVE_OWN_BITS",
             "VICTORY_WAVE_LOCAL",
-            "VICTORY_WAVE_WIDE_FALLBACK",
-            "VICTORY_WAVE_WIDE_FALLBACK_SKIP",
             "VICTORY_F16_NEAREST",
             "VICTORY_HELPER_OWN",
             "VICTORY_FIRSTLANE_OWN",
@@ -127,12 +125,7 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    // (Under the hash run logs name the program with, for the settings that name programs:
-    // `VICTORY_WAVE_WIDE_FALLBACK_SKIP`.)
-    let translate = |c: &[u8]| {
-        let hash = blake3::hash(c).to_hex();
-        victory_shader::emit::with_program(&hash[..16], || victory_shader::emit::translate(c)).map_err(|e| e.to_string())
-    };
+    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
         Some(cache) => cached(cache, &build(), container, translate),
         None => translate(container),
