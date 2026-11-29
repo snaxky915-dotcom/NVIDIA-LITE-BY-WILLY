@@ -68,22 +68,6 @@ $freeGB = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemo
 $heavy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(Discord|brave|chrome|msedge|firefox|opera|WhatsApp.*|Spotify|steamwebhelper|Teams|ms-teams)$' } |
     Group-Object Name | ForEach-Object { [pscustomobject]@{ Name = $_.Name; MB = [int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) } } | Where-Object { $_.MB -ge 150 })
 if ($heavy) { Write-Warning ('Cierra antes de jugar: ' + (($heavy | ForEach-Object { "$($_.Name) ($($_.MB) MB)" }) -join ', ') + ". RAM libre: $freeGB GB.") }
-# The game and the layer want ~14-16 GB of this laptop's 15.7 (commit 16-17.6 GB in play): with the
-# RAM full, Windows takes pages from the game mid-play (worst frames 300-800 ms, falls to 3 fps). So
-# before the start the other programs' memory goes to the page file now, once (EmptyWorkingSet: they
-# keep running and take back what they touch). Off: -More 'VICTORY_LAUNCH_TRIM=0'
-if (-not $Mostrar -and $More['VICTORY_LAUNCH_TRIM'] -ne '0') {
-    try {
-        Add-Type -Namespace VLite -Name Psapi -MemberDefinition '[DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr h);' -ErrorAction Stop
-        $before = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
-        foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
-            if ($p.Id -eq $PID -or $p.SessionId -eq 0) { continue }
-            try { [void][VLite.Psapi]::EmptyWorkingSet($p.Handle) } catch {}
-        }
-        $after = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
-        Write-Host ("RAM liberada de otros programas: {0:N1} GB (libre ahora {1:N1} GB)" -f (($after - $before) / 1MB), ($after / 1MB)) -ForegroundColor Cyan
-    } catch { Write-Host "No se pudo liberar RAM de otros programas: $_" -ForegroundColor DarkYellow }
-}
 try {
     foreach ($d in @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop | ForEach-Object { $_.Name.Substring(0, 1) })) {
         $disk = Get-Partition -DriveLetter $d -ErrorAction Stop | Get-Disk -ErrorAction Stop
