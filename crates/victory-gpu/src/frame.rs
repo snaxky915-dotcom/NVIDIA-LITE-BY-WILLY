@@ -35,27 +35,6 @@ struct Clock {
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 static FRAME: AtomicU64 = AtomicU64::new(0);
 
-/// `VICTORY_FRAME_CAP_FPS=<n>`: the frame clock ticks at most `n` times a second, whatever
-/// interval the title sets. On a host that cannot keep the title's rate, frames that come out
-/// quick wait for the next tick instead of starting at once, so the time between frames stays
-/// even (a frame slower than a tick still starts at once). Unset or 0: the title's interval.
-fn cap_interval() -> Duration {
-    static CAP: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| {
-        let fps: f64 = std::env::var("VICTORY_FRAME_CAP_FPS")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(0.0);
-        if fps > 0.0 && fps.is_finite() {
-            let d = Duration::from_secs_f64(1.0 / fps.clamp(1.0, 240.0));
-            tracing::warn!(fps, interval = ?d, "frame cap active (VICTORY_FRAME_CAP_FPS)");
-            d
-        } else {
-            Duration::ZERO
-        }
-    })
-}
-
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -74,7 +53,6 @@ pub(crate) extern "system" fn set_interval(
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    let interval = interval.max(cap_interval());
     tracing::info!(?interval, "frame interval");
     // A new interval starts from now, after the last tick handed out.
     let first = LAST
@@ -127,7 +105,7 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
-        interval: SIXTIETH.max(cap_interval()),
+        interval: SIXTIETH,
         first: 0,
     });
     let elapsed = c.start.elapsed().as_nanos();
