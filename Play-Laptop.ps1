@@ -44,9 +44,10 @@ if (-not $env:VICTORY_LOG) { $env:VICTORY_LOG = 'warn,victory_gpu::host=info,vic
 # 0.4 of 1080p = 768x432 3D scene: less GPU time per frame and smaller render targets (1.36 GB at 0.5).
 # Measured: 1/3 (run 7, 22:02) gave the same 11-12 fps and 94-100% busy card as 0.4 (run 6) in the same
 # cell, so the GPU time is not pixels: 0.4 stays.
-# 2026-11-29: 0.5 in both modes (upstream v5: 960x540 scene, menus/UI at 1080p, own upscaler + CAS sharpen
-# 0.55 from Play-4GB-VRAM.cmd). 0.4 cost the same fps here, so the sharper picture is nearly free.
-if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = '0.5' }
+# 2026-11-29: run 014449 (sticky windows) cut CPU prep to 83 ms and the card became a limit (67 ms/frame,
+# VRAM 4.67/5.15 GB, targets 1.13 GB, so windows in card memory stop at the 90% bar). Back to 0.4 (768x432,
+# UI still 1080p, own upscaler + CAS sharpen) in rendimiento; calidad keeps 0.5.
+if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = $(if ($Mode -eq 'calidad') { '0.5' } else { '0.4' }) }
 # 6 GB card (5.15 GB budget): run 3 had 4.78 GB on the card and 6.8 GB spilled to shared memory with the
 # launcher's 94% texture room, so frames stalled on PCIe reads. Keep textures to 75% and reserve what the
 # render targets measured (~1.07 GB) plus headroom.
@@ -70,6 +71,9 @@ $laptop = @{
     # ONCE 1, SHADE 0.5,0.5, AIR 2.0, MOST 3, SPECULAR 1.0, SHADOW_LIFT 0.8), plus NEUTRAL 0.6 (estimate
     # pulled toward grey: less red/orange cast on walls).
     VICTORY_AMBIENT_NEUTRAL          = '0.6'
+    # Run 014449: haze in the shower and rooms again with upstream's AIR 2.0; 0.35 is what removed the veil in
+    # runs 7-8 (restaurant, Nine months ago). Back: -More @{VICTORY_AMBIENT_AIR='2.0'}
+    VICTORY_AMBIENT_AIR              = '0.35'
     # Upstream 99099e9 changed these three defaults in Play-4GB-VRAM.cmd (and 1d3507c had reverted them
     # "to restore full scene rendering"). Pinned to what every laptop run so far was measured with.
     VICTORY_CARD_AWAKE               = '1'
@@ -116,7 +120,7 @@ if ($Mode -eq 'calidad') {
 if ($LuzVieja) {
     # Laptop lighting of 2026-11-28 (runs 7-10): 0.35 air against haze, no single bounce, 1.4 ambient over a
     # 1.2 floor, shadow lift 1.0, lamp cap 4, title probe light at most 1.5x the estimate.
-    $laptop.VICTORY_AMBIENT_AIR = '0.35'; $laptop.VICTORY_AMBIENT_ONCE = '0'; $laptop.VICTORY_SHADOW_LIFT = '1.0'
+    $laptop.VICTORY_AMBIENT_ONCE = '0'; $laptop.VICTORY_SHADOW_LIFT = '1.0'
     $laptop.VICTORY_AMBIENT = '1.4'; $laptop.VICTORY_AMBIENT_FLOOR = '1.2'; $laptop.VICTORY_AMBIENT_LAMP = '4'; $laptop.VICTORY_AMBIENT_MOST = '1.5'
 }
 # Motion blur is the game's own option (save data settings.xml, title 7952987A), not a layer switch.
