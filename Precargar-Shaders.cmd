@@ -9,6 +9,13 @@ if not exist "target\release\victory.exe" (
   pause
   exit /b 2
 )
+tasklist /fi "imagename eq victory.exe" | find /i "victory.exe" >nul
+if not errorlevel 1 (
+  echo [Precargar] El juego ^(o otra precarga^) esta abierto. Cierralo y vuelve a abrir esto: los dos a la vez se quitan el procesador.
+  pause
+  exit /b 3
+)
+echo [Precargar] Armando los pipelines de tus partidas. No abras el juego hasta que diga Terminado.
 "target\release\victory.exe" warm --used
 echo.
 echo [Precargar] Terminado (codigo %errorlevel%). Pulsa una tecla para cerrar.

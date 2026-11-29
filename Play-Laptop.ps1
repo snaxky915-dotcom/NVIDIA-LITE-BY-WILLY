@@ -20,6 +20,13 @@ Set-Location $PSScriptRoot
 if (-not (Test-Path (Join-Path $GameDir 'game_scarlett_master.exe'))) { Write-Host "No game_scarlett_master.exe in $GameDir" -ForegroundColor Red; exit 2 }
 if (-not (Test-Path 'target\release\victory.exe')) { Write-Host 'Build first: cargo build --release -p victory' -ForegroundColor Red; exit 2 }
 
+# Another victory.exe (a game left open, or Precargar-Shaders.cmd still making pipelines with 10 processes)
+# takes the CPU this game needs: run 034203 was slower than the ones before it, with the preload's last
+# pipelines written 37 s after the game closed.
+if (Get-Process victory -ErrorAction SilentlyContinue) {
+    Write-Host 'Ya hay un victory.exe abierto (el juego o la precarga de shaders). Espera a que termine o cierralo, y vuelve a abrir.' -ForegroundColor Red
+    exit 3
+}
 # Checks (warnings only)
 $freeGB = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
 $heavy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(Discord|brave|chrome|msedge|firefox|opera|WhatsApp.*|Spotify|steamwebhelper|Teams|ms-teams)$' } |
