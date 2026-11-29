@@ -144,6 +144,10 @@ $laptop = @{
     # sweep threw away the 32 MB of spare list scratch, so lists made new upload buffers all the time (~5% of
     # the submitting thread). Now they go only in a real emergency. Back: -More @{VICTORY_SPARE_TRIM_CRITICAL='0'}
     VICTORY_SPARE_TRIM_CRITICAL      = '1'
+    # VIctory-NVIDIA's: the helpers are woken as each submission begins (ported 2026-11-29). Balcony, same
+    # spot, 3 min each: with it 106/125 ms per frame at 3-5k draws and worst second 202/264 ms; without
+    # it 136 ms and worst 1017 ms. Back: -More 'VICTORY_PASSES_HOT=0'
+    VICTORY_PASSES_HOT               = '1'
     VICTORY_WINDOW_KB                = '256'
     VICTORY_WINDOW_TAILS             = '1'
     # Resizable BAR is on here (nvidia-smi: BAR1 8192 MiB > 6 GB of VRAM): up to 1 GB of windows go to card
