@@ -4,7 +4,8 @@
 #   ... -Mode calidad                              sharper textures, slightly larger scene (slower)
 #   ... -More @{VICTORY_TEXTURE_MAX_DIM='1024'}    add or override any VICTORY_ switch
 param(
-    [string]$GameDir = 'C:\Users\snaxk\Desktop\mi copia de gta6',
+    # Default: "mi copia de gta6" on this user's Desktop; any other dump with -GameDir "<folder>".
+    [string]$GameDir = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'mi copia de gta6'),
     # The game's own motion blur (its settings.xml in the save data, not the dump): off unless -MotionBlur.
     [switch]$MotionBlur,
     # Lighting of the laptop runs before the upstream v5.1/v5.2 lighting: -LuzVieja.
