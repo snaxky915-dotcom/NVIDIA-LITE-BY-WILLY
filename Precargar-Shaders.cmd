@@ -17,8 +17,14 @@ if not errorlevel 1 (
   pause
   exit /b 3
 )
-echo [Precargar] Armando los pipelines de tus partidas. No abras el juego hasta que diga Terminado.
-"target\release\victory.exe" warm --used
+if not defined VICTORY_GAME_DIR set "VICTORY_GAME_DIR=%USERPROFILE%\Desktop\mi copia de gta6"
+rem As VIctory-NVIDIA's preload: first every shader of the game translated into the cache (victory shaders, only reads
+rem the game folder), then the pipelines earlier runs drew with made ahead and the loading ones stored in the pipeline
+rem library the game loads at its start (victory warm --used --library).
+echo [Precargar] Paso 1 de 2: traduciendo todos los shaders del juego. No abras el juego hasta que diga Terminado.
+"target\release\victory.exe" shaders "%VICTORY_GAME_DIR%"
+echo [Precargar] Paso 2 de 2: armando los pipelines de tus partidas y guardandolos para el arranque.
+"target\release\victory.exe" warm --used --library
 echo.
 echo [Precargar] Terminado (codigo %errorlevel%). Pulsa una tecla para cerrar.
 pause >nul

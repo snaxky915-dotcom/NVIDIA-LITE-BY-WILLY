@@ -226,6 +226,10 @@ enum Command {
         /// Only the pipelines earlier runs drew with.
         #[arg(long)]
         used: bool,
+        /// Then the pipelines a run makes while it loads (and the slow ones) stored in the
+        /// host pipeline library the runs load at their start (VIctory-NVIDIA's preload).
+        #[arg(long)]
+        library: bool,
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
@@ -320,7 +324,11 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { jobs, limit, again, used, library, these } => {
+            let last = these.is_none() && library;
+            warm::run(jobs, limit, again, used, these)?;
+            if last { warm::into_library(jobs) } else { Ok(()) }
+        }
         Command::Run {
             exe,
             unimplemented,
