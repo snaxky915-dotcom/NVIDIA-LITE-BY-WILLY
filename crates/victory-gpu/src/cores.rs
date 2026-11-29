@@ -126,6 +126,126 @@ impl Priority {
     }
 }
 
+/// `VICTORY_DRIVER_BACKGROUND_CALM`: what is done to the runtime's "D3D
+/// Background Thread"s, on which the driver compiles shaders again for the
+/// whole run (a laptop's profile in the open world, 2026-11-29: four of them
+/// near a whole core each, in the vendor's compiler, beside a submitting
+/// thread the card waited ~40 ms a frame for). 0 (the default): nothing; 1:
+/// asked onto the slow cores, where the processor has two kinds; 2: that,
+/// and the lowest priority. `VICTORY_D3D12_BACKGROUND=0` would stop that
+/// work, but the runtime refuses it outside developer mode.
+fn calm_level() -> u32 {
+    std::env::var("VICTORY_DRIVER_BACKGROUND_CALM").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+}
+
+/// Starts, once, the thread that looks for the runtime's background threads
+/// every two seconds (they come and go) and calms each one it has not seen
+/// ([`calm_level`]).
+pub(crate) fn calm_driver_background() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let level = calm_level();
+    if level == 0 {
+        return;
+    }
+    ONCE.call_once(|| {
+        let slow: Vec<u32> = {
+            let sets = cpu_sets();
+            let best = sets.iter().map(|c| c.1).max().unwrap_or(0);
+            let slow: Vec<u32> = sets.iter().filter(|c| c.1 != best).map(|c| c.0).collect();
+            slow
+        };
+        tracing::warn!(
+            level,
+            slow_cores = slow.len(),
+            "the runtime's background shader threads are calmed (VICTORY_DRIVER_BACKGROUND_CALM=0: not)"
+        );
+        let spawned = std::thread::Builder::new().name("victory-calm".into()).spawn(move || {
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                for id in background_threads() {
+                    if seen.insert(id) {
+                        calm(id, level, &slow);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "no thread to calm the runtime's background shader threads");
+        }
+    });
+}
+
+/// This process's threads named as the runtime's background ones.
+fn background_threads() -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcessId, GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: a snapshot of the threads; each entry is sized before use.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let process = unsafe { GetCurrentProcessId() };
+    let mut found = Vec::new();
+    // SAFETY: zeroed is a valid THREADENTRY32.
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<THREADENTRY32>() as u32;
+    // SAFETY: `snapshot` is open; `entry` is sized.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == process {
+            // SAFETY: a thread of our own process, opened to read its name.
+            unsafe {
+                let thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32ThreadID);
+                if !thread.is_null() {
+                    let mut name = std::ptr::null_mut();
+                    if GetThreadDescription(thread, &mut name) >= 0 && !name.is_null() {
+                        let len = (0..).take_while(|&i| *name.add(i) != 0).count();
+                        if String::from_utf16_lossy(std::slice::from_raw_parts(name, len))
+                            .starts_with("D3D Background Thread")
+                        {
+                            found.push(entry.th32ThreadID);
+                        }
+                        LocalFree(name.cast());
+                    }
+                    CloseHandle(thread);
+                }
+            }
+        }
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: we opened it.
+    unsafe { CloseHandle(snapshot) };
+    found
+}
+
+/// One background thread onto the `slow` cores (if any) and, at level 2, to
+/// the lowest priority.
+fn calm(id: u32, level: u32, slow: &[u32]) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenThread, SetThreadPriority, SetThreadSelectedCpuSets, THREAD_PRIORITY_LOWEST, THREAD_SET_INFORMATION,
+        THREAD_SET_LIMITED_INFORMATION,
+    };
+    // SAFETY: a thread of our own process, opened to set its cores and priority.
+    unsafe {
+        let thread = OpenThread(THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION, 0, id);
+        if thread.is_null() {
+            return;
+        }
+        let cores = !slow.is_empty() && SetThreadSelectedCpuSets(thread, slow.as_ptr(), slow.len() as u32) != 0;
+        let lowered = level >= 2 && SetThreadPriority(thread, THREAD_PRIORITY_LOWEST) != 0;
+        CloseHandle(thread);
+        tracing::warn!(id, cores, lowered, "a runtime background shader thread calmed (VICTORY_DRIVER_BACKGROUND_CALM)");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

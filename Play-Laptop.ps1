@@ -240,8 +240,10 @@ New-Item -ItemType Directory -Force logs | Out-Null
 $log = Join-Path $PSScriptRoot ('logs\run-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
 $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
 if ($Perfil) {
-    $env:VICTORY_PROFILE = '300,900,20,' + ($log -replace '\\run-(\d+-\d+)\.log$', '\profile-$1.txt')
-    Write-Host "Perfil: de 5 a 15 minutos -> $env:VICTORY_PROFILE" -ForegroundColor Cyan
+    # A window set beforehand ('start,end,ms', seconds) is kept; the file always goes next to the log.
+    $window = $(if ($env:VICTORY_PROFILE -match '^\d+,\d+,\d+$') { $env:VICTORY_PROFILE } else { '300,900,20' })
+    $env:VICTORY_PROFILE = $window + ',' + ($log -replace '\\run-(\d+-\d+)\.log$', '\profile-$1.txt')
+    Write-Host "Perfil ($window) -> $env:VICTORY_PROFILE" -ForegroundColor Cyan
     # The sampler is only in builds with the diagnostics feature (run 023812 with the normal build wrote nothing):
     #   cargo build --release -p victory --features diagnostics --target-dir target-diag
     $diag = Join-Path $PSScriptRoot 'target-diag\release\victory.exe'
