@@ -29,6 +29,10 @@ param(
     # Picture as VIctory-NVIDIA v2026.11.29.01 sets it (apps\victory\src\play.rs): NaN scrub (no black blobs at loads),
     # no reflection stand-in (green/purple patches), ambient 0.8 / air 1 and nothing else, no shadow lift or CAS.
     [switch]$ComoNvidia,
+    # Preload (as VIctory-NVIDIA's first start): before the game, every shader translated and the loading pipelines stored
+    # in the library the game loads, once per victory.exe build and shader setting. -Precargar: again now; -SinPrecarga: skip.
+    [switch]$Precargar,
+    [switch]$SinPrecarga,
     [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento',
     # Samples the busiest threads' stacks every 20 ms from 5 to 15 minutes in (past the load, in the world) (VICTORY_PROFILE), into
     # logs\profile-<time>.txt, to find where the ~50 ms of CPU "preparing" per frame goes. Costs a few fps meanwhile.
@@ -174,6 +178,10 @@ if ($ComoNvidia) {
     $laptop.VICTORY_AMBIENT_ONCE = '0'; $laptop.VICTORY_AMBIENT_FLOOR = '0'; $laptop.VICTORY_AMBIENT_SHADE = '1.0,0.6'
     $laptop.VICTORY_AMBIENT_MOST = '4'; $laptop.VICTORY_AMBIENT_NEUTRAL = '0'; $laptop.VICTORY_AMBIENT_LAMP = '20'
     $laptop.VICTORY_SHADOW_LIFT = '0'; $laptop.VICTORY_SHARPEN = '0'; $laptop.VICTORY_NAN_SCRUB = '1'; $laptop.VICTORY_BVH_MISS = '1'
+    # VIctory-NVIDIA leaves out only these two (face relocation, heat haze); Play-4GB-VRAM.cmd skips 46 more (the ray
+    # traced light, probes, skinning): what they would have written is never written, a suspect of the white snow that
+    # stayed with SPECULAR 0 / lift 0 / CAS 0 (run 052837). Costs card time.
+    $laptop.VICTORY_SKIP_PIPELINES = '02384a60fda6f2d0,731a39171b568298'
 }
 # Motion blur is the game's own option (save data settings.xml, title 7952987A), not a layer switch.
 $gameSettings = Join-Path $env:LOCALAPPDATA 'VIctory\data\7952987A\storage\settings\settings.xml'
@@ -199,6 +207,21 @@ if ($Mostrar) {
     exit 0
 }
 
+# Preload, as VIctory-NVIDIA's play.rs (warmup_mark): the first start of this victory.exe (its bytes) and shader settings
+# runs `victory shaders` + `victory warm --used --library` before the game, then the same window starts the game.
+$runnerExe = $(if ($env:VICTORY_RUNNER) { $env:VICTORY_RUNNER } else { Join-Path $PSScriptRoot 'target\release\victory.exe' })
+if (-not $env:VICTORY_CACHE_DIR) { $env:VICTORY_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'VIctory\cache-pareto' }
+$markDir = Join-Path $env:LOCALAPPDATA 'VIctory\warmed-laptop'
+$markKey = (Get-FileHash $runnerExe -Algorithm SHA256).Hash.Substring(0, 16) + '-scrub' + $(if ($env:VICTORY_NAN_SCRUB -eq '1') { '1' } else { '0' })
+$mark = Join-Path $markDir $markKey
+if (-not $SinPrecarga -and ($Precargar -or -not (Test-Path $mark))) {
+    Write-Host 'Precarga (solo la primera vez con esta version y estos shaders): traduciendo shaders y armando pipelines. Luego arranca el juego solo.' -ForegroundColor Yellow
+    $began = Get-Date
+    & $runnerExe shaders $GameDir 2>&1 | ForEach-Object { $l = "$_"; if ($l -match 'shaders in the cache|translated|error') { Write-Host "  $l" } }
+    & $runnerExe warm --used --library 2>&1 | ForEach-Object { $l = "$_"; if ($l -match 'known|of \d+|made in|library') { Write-Host "  $l" } }
+    if ($LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force $markDir | Out-Null; Set-Content $mark (Get-Date -Format s) }
+    Write-Host ("Precarga terminada en {0:N0} min." -f ((Get-Date) - $began).TotalMinutes) -ForegroundColor Yellow
+}
 # Pin this exe to the NVIDIA card (Windows graphics preference, per user, per path).
 $exe = Join-Path $PSScriptRoot 'target\release\victory.exe'
 $pref = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
@@ -216,7 +239,7 @@ if ($Perfil) {
     $diag = Join-Path $PSScriptRoot 'target-diag\release\victory.exe'
     if (Test-Path $diag) { $env:VICTORY_RUNNER = $diag } else { Write-Warning "Falta $diag (compilar con --features diagnostics): el perfil no se va a escribir." }
 }
-$writer.WriteLine("# mode: $Mode" + $(if ($Perfil) { " profile: $env:VICTORY_PROFILE" } else { '' }))
+$writer.WriteLine("# mode: $Mode, como nvidia: $([bool]$ComoNvidia), lejania: $Lejania" + $(if ($Perfil) { " profile: $env:VICTORY_PROFILE" } else { '' }))
 $writer.WriteLine('# extra: ' +(($More.GetEnumerator() | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
 Write-Host "Log: $log" -ForegroundColor Cyan
 $ErrorActionPreference = 'Continue'
