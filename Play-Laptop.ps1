@@ -8,6 +8,7 @@
 #   ... -Mostrar        print the settings and exit without starting the game
 #   ... -Lejania corta  shorter draw distance (game's lodScale / grassLod / smallCullThreshold); media; normal = default
 #   ... -SinNieve       game's manualMipBias -1.5 -> 0 (white specks test)
+#   ... -ComoNvidia     lighting/picture settings of VIctory-NVIDIA (NaN scrub, no reflection stand-in, plain ambient)
 param(
     # Default: "mi copia de gta6" on this user's Desktop; any other dump with -GameDir "<folder>".
     [string]$GameDir = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'mi copia de gta6'),
@@ -25,6 +26,9 @@ param(
     [ValidateSet('normal', 'media', 'corta')][string]$Lejania = 'normal',
     # Test for the white specks: the game's texture sharpening (manualMipBias -1.5) back to 0.
     [switch]$SinNieve,
+    # Picture as VIctory-NVIDIA v2026.11.29.01 sets it (apps\victory\src\play.rs): NaN scrub (no black blobs at loads),
+    # no reflection stand-in (green/purple patches), ambient 0.8 / air 1 and nothing else, no shadow lift or CAS.
+    [switch]$ComoNvidia,
     [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento',
     # Samples the busiest threads' stacks every 20 ms from 5 to 15 minutes in (past the load, in the world) (VICTORY_PROFILE), into
     # logs\profile-<time>.txt, to find where the ~50 ms of CPU "preparing" per frame goes. Costs a few fps meanwhile.
@@ -161,6 +165,16 @@ if ($LuzVieja) {
     $laptop.VICTORY_AMBIENT_ONCE = '0'; $laptop.VICTORY_SHADOW_LIFT = '1.0'
     $laptop.VICTORY_AMBIENT = '1.4'; $laptop.VICTORY_AMBIENT_FLOOR = '1.2'; $laptop.VICTORY_AMBIENT_LAMP = '4'; $laptop.VICTORY_AMBIENT_MOST = '1.5'
 }
+if ($ComoNvidia) {
+    # VIctory-NVIDIA's play.rs: AMBIENT 0.8, AMBIENT_AIR 1, BVH_MISS 1, NAN_SCRUB 1, AMBIENT_SPECULAR off; every other
+    # ambient knob at the code's own default (ONCE 0, FLOOR 0, SHADE 1,0.6, MOST 4, NEUTRAL 0, LAMP 20), no composer
+    # shadow lift and no CAS (the title sharpens on its own). NAN_SCRUB is part of the shader cache key: the first
+    # start translates the shaders again (slow load once; Precargar-Shaders.cmd nvidia warms that set).
+    $laptop.VICTORY_AMBIENT = '0.8'; $laptop.VICTORY_AMBIENT_AIR = '1'; $laptop.VICTORY_AMBIENT_SPECULAR = '0'
+    $laptop.VICTORY_AMBIENT_ONCE = '0'; $laptop.VICTORY_AMBIENT_FLOOR = '0'; $laptop.VICTORY_AMBIENT_SHADE = '1.0,0.6'
+    $laptop.VICTORY_AMBIENT_MOST = '4'; $laptop.VICTORY_AMBIENT_NEUTRAL = '0'; $laptop.VICTORY_AMBIENT_LAMP = '20'
+    $laptop.VICTORY_SHADOW_LIFT = '0'; $laptop.VICTORY_SHARPEN = '0'; $laptop.VICTORY_NAN_SCRUB = '1'; $laptop.VICTORY_BVH_MISS = '1'
+}
 # Motion blur is the game's own option (save data settings.xml, title 7952987A), not a layer switch.
 $gameSettings = Join-Path $env:LOCALAPPDATA 'VIctory\data\7952987A\storage\settings\settings.xml'
 if (-not $Mostrar -and (Test-Path $gameSettings)) {
@@ -180,7 +194,7 @@ if (-not $Mostrar -and (Test-Path $gameSettings)) {
 foreach ($k in $laptop.Keys) { if (-not (Test-Path "Env:$k")) { Set-Item "Env:$k" $laptop[$k] } }
 foreach ($k in $More.Keys) { Set-Item "Env:$k" $More[$k] }
 if ($Mostrar) {
-    Write-Host "Modo $Mode, escena $env:VICTORY_RENDER_SCALE, lejania $Lejania, sin nieve $([bool]$SinNieve), juego: $GameDir" -ForegroundColor Cyan
+    Write-Host "Modo $Mode, escena $env:VICTORY_RENDER_SCALE, lejania $Lejania, sin nieve $([bool]$SinNieve), como nvidia $([bool]$ComoNvidia), juego: $GameDir" -ForegroundColor Cyan
     Get-ChildItem Env:VICTORY_* | Sort-Object Name | ForEach-Object { "  $($_.Name)=$($_.Value)" }
     exit 0
 }
