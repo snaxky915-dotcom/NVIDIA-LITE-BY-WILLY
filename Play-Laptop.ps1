@@ -2,7 +2,10 @@
 # with the game folder set, a log that keeps the frame-rate line, and system checks. ASCII only (PowerShell 5).
 #   powershell -ExecutionPolicy Bypass -File .\Play-Laptop.ps1
 #   ... -Mode calidad                              sharper textures, slightly larger scene (slower)
-#   ... -More @{VICTORY_TEXTURE_MAX_DIM='1024'}    add or override any VICTORY_ switch
+#   ... -More 'VICTORY_TEXTURE_MAX_DIM=1024;VICTORY_X=1'   add or override VICTORY_ switches (text works with -File;
+#                                                  a hashtable @{...} only with & .\Play-Laptop.ps1)
+#   ... -SinReflejos    without the layer's reflection stand-in (snow / pink patches test)
+#   ... -Mostrar        print the settings and exit without starting the game
 param(
     # Default: "mi copia de gta6" on this user's Desktop; any other dump with -GameDir "<folder>".
     [string]$GameDir = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'mi copia de gta6'),
@@ -10,20 +13,34 @@ param(
     [switch]$MotionBlur,
     # Lighting of the laptop runs before the upstream v5.1/v5.2 lighting: -LuzVieja.
     [switch]$LuzVieja,
-    [hashtable]$More = @{},
+    # A hashtable, or text 'NAME=value;NAME=value' (powershell -File passes only text).
+    [object]$More = @{},
+    # Test: the reflection stand-in off (VICTORY_AMBIENT_SPECULAR=0).
+    [switch]$SinReflejos,
+    # Print what would be set and exit.
+    [switch]$Mostrar,
     [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento',
     # Samples the busiest threads' stacks every 20 ms from 5 to 15 minutes in (past the load, in the world) (VICTORY_PROFILE), into
     # logs\profile-<time>.txt, to find where the ~50 ms of CPU "preparing" per frame goes. Costs a few fps meanwhile.
     [switch]$Perfil
 )
 Set-Location $PSScriptRoot
+if ($More -is [string]) {
+    $text = $More; $More = @{}
+    foreach ($pair in ($text -split '[;,]')) {
+        $kv = $pair.Trim() -split '=', 2
+        if ($kv.Count -ne 2 -or $kv[0].Trim() -notmatch '^VICTORY_\w+$') { Write-Host "-More: no entiendo '$pair' (formato NOMBRE=valor;NOMBRE=valor)" -ForegroundColor Red; exit 2 }
+        $More[$kv[0].Trim()] = $kv[1].Trim()
+    }
+} elseif ($More -isnot [hashtable]) { Write-Host '-More: usa texto NOMBRE=valor;NOMBRE=valor' -ForegroundColor Red; exit 2 }
+if ($SinReflejos) { $More['VICTORY_AMBIENT_SPECULAR'] = '0' }
 if (-not (Test-Path (Join-Path $GameDir 'game_scarlett_master.exe'))) { Write-Host "No game_scarlett_master.exe in $GameDir" -ForegroundColor Red; exit 2 }
 if (-not (Test-Path 'target\release\victory.exe')) { Write-Host 'Build first: cargo build --release -p victory' -ForegroundColor Red; exit 2 }
 
 # Another victory.exe (a game left open, or Precargar-Shaders.cmd still making pipelines with 10 processes)
 # takes the CPU this game needs: run 034203 was slower than the ones before it, with the preload's last
 # pipelines written 37 s after the game closed.
-if (Get-Process victory -ErrorAction SilentlyContinue) {
+if (-not $Mostrar -and (Get-Process victory -ErrorAction SilentlyContinue)) {
     Write-Host 'Ya hay un victory.exe abierto (el juego o la precarga de shaders). Espera a que termine o cierralo, y vuelve a abrir.' -ForegroundColor Red
     exit 3
 }
@@ -140,7 +157,7 @@ if ($LuzVieja) {
 }
 # Motion blur is the game's own option (save data settings.xml, title 7952987A), not a layer switch.
 $gameSettings = Join-Path $env:LOCALAPPDATA 'VIctory\data\7952987A\storage\settings\settings.xml'
-if (Test-Path $gameSettings) {
+if (-not $Mostrar -and (Test-Path $gameSettings)) {
     $want = $(if ($MotionBlur) { 'true' } else { 'false' })
     $xml = [IO.File]::ReadAllText($gameSettings)
     $new = $xml -replace '<motionBlur value="(true|false)" />', "<motionBlur value=`"$want`" />"
@@ -148,6 +165,11 @@ if (Test-Path $gameSettings) {
 }
 foreach ($k in $laptop.Keys) { if (-not (Test-Path "Env:$k")) { Set-Item "Env:$k" $laptop[$k] } }
 foreach ($k in $More.Keys) { Set-Item "Env:$k" $More[$k] }
+if ($Mostrar) {
+    Write-Host "Modo $Mode, escena $env:VICTORY_RENDER_SCALE, juego: $GameDir" -ForegroundColor Cyan
+    Get-ChildItem Env:VICTORY_* | Sort-Object Name | ForEach-Object { "  $($_.Name)=$($_.Value)" }
+    exit 0
+}
 
 # Pin this exe to the NVIDIA card (Windows graphics preference, per user, per path).
 $exe = Join-Path $PSScriptRoot 'target\release\victory.exe'
