@@ -6,6 +6,8 @@
 #                                                  a hashtable @{...} only with & .\Play-Laptop.ps1)
 #   ... -SinReflejos    without the layer's reflection stand-in (snow / pink patches test)
 #   ... -Mostrar        print the settings and exit without starting the game
+#   ... -Lejania corta  shorter draw distance (game's lodScale / grassLod / smallCullThreshold); media; normal = default
+#   ... -SinNieve       game's manualMipBias -1.5 -> 0 (white specks test)
 param(
     # Default: "mi copia de gta6" on this user's Desktop; any other dump with -GameDir "<folder>".
     [string]$GameDir = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'mi copia de gta6'),
@@ -19,6 +21,10 @@ param(
     [switch]$SinReflejos,
     # Print what would be set and exit.
     [switch]$Mostrar,
+    # Draw distance through the game's own settings.xml: normal (game default), media, corta (fewer far objects and grass = fewer draws).
+    [ValidateSet('normal', 'media', 'corta')][string]$Lejania = 'normal',
+    # Test for the white specks: the game's texture sharpening (manualMipBias -1.5) back to 0.
+    [switch]$SinNieve,
     [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento',
     # Samples the busiest threads' stacks every 20 ms from 5 to 15 minutes in (past the load, in the world) (VICTORY_PROFILE), into
     # logs\profile-<time>.txt, to find where the ~50 ms of CPU "preparing" per frame goes. Costs a few fps meanwhile.
@@ -161,12 +167,20 @@ if (-not $Mostrar -and (Test-Path $gameSettings)) {
     $want = $(if ($MotionBlur) { 'true' } else { 'false' })
     $xml = [IO.File]::ReadAllText($gameSettings)
     $new = $xml -replace '<motionBlur value="(true|false)" />', "<motionBlur value=`"$want`" />"
-    if ($new -ne $xml) { [IO.File]::WriteAllText($gameSettings, $new, [Text.UTF8Encoding]::new($false)); Write-Host "Motion blur: $want" -ForegroundColor Cyan }
+    # Every start writes these explicitly, so going back to normal restores the game's values.
+    $far = @{ normal = @('1.000000', '0.800000', '1.000000'); media = @('0.750000', '0.500000', '1.500000'); corta = @('0.500000', '0.250000', '2.500000') }[$Lejania]
+    $new = $new -replace '<lodScale value="[-0-9.]+" />', "<lodScale value=`"$($far[0])`" />"
+    $new = $new -replace '<grassLod value="[-0-9.]+" />', "<grassLod value=`"$($far[1])`" />"
+    $new = $new -replace '<smallCullThreshold value="[-0-9.]+" />', "<smallCullThreshold value=`"$($far[2])`" />"
+    $bias = $(if ($SinNieve) { '0.000000' } else { '-1.500000' })
+    $new = $new -replace '<manualMipBias value="[-0-9.]+" />', "<manualMipBias value=`"$bias`" />"
+    if ($new -ne $xml) { [IO.File]::WriteAllText($gameSettings, $new, [Text.UTF8Encoding]::new($false)) }
+    Write-Host "Juego: motion blur $want, lejania $Lejania (lodScale $($far[0]), grassLod $($far[1]), smallCull $($far[2])), mipBias $bias" -ForegroundColor Cyan
 }
 foreach ($k in $laptop.Keys) { if (-not (Test-Path "Env:$k")) { Set-Item "Env:$k" $laptop[$k] } }
 foreach ($k in $More.Keys) { Set-Item "Env:$k" $More[$k] }
 if ($Mostrar) {
-    Write-Host "Modo $Mode, escena $env:VICTORY_RENDER_SCALE, juego: $GameDir" -ForegroundColor Cyan
+    Write-Host "Modo $Mode, escena $env:VICTORY_RENDER_SCALE, lejania $Lejania, sin nieve $([bool]$SinNieve), juego: $GameDir" -ForegroundColor Cyan
     Get-ChildItem Env:VICTORY_* | Sort-Object Name | ForEach-Object { "  $($_.Name)=$($_.Value)" }
     exit 0
 }
