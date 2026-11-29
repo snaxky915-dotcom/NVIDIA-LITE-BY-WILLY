@@ -1677,6 +1677,9 @@ impl State {
         if crate::host::walls_trace() {
             self.walls_census(p, compute);
         }
+        if pass_census_on() {
+            self.pass_census(compute);
+        }
         // A list without a view heap: one of the title's for the views the
         // host itself puts into heap slots.
         if self.heaps[0] == 0
@@ -3917,6 +3920,51 @@ impl State {
         }
     }
 
+    /// The pass census (`VICTORY_PASS_CENSUS=1`): the draws of a frame by the
+    /// kind of pass they are in (colour targets bound, a depth target or not,
+    /// the viewport's size), summed over 60 frames and logged with the
+    /// dispatches, to see which passes the open world's 8,000 to 12,000
+    /// draws a frame belong to (shadow maps: depth alone on a square viewport).
+    fn pass_census(&self, compute: bool) {
+        type Key = (u8, bool, u32, u32);
+        type Census = (u64, u32, u64, std::collections::BTreeMap<Key, u64>);
+        static CENSUS: std::sync::Mutex<Census> = std::sync::Mutex::new((u64::MAX, 0, 0, std::collections::BTreeMap::new()));
+        let frame = crate::frame::current();
+        let mut c = CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+        if c.0 != frame {
+            c.0 = frame;
+            c.1 += 1;
+            if c.1 >= 60 {
+                let frames = u64::from(c.1);
+                let total: u64 = c.3.values().sum();
+                let mut kinds: Vec<(Key, u64)> = std::mem::take(&mut c.3).into_iter().collect();
+                kinds.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+                let top: Vec<String> = kinds
+                    .iter()
+                    .take(10)
+                    .map(|((colour, depth, w, h), n)| {
+                        format!("{colour}c{} {w}x{h}: {}", if *depth { "+d" } else { "" }, n / frames)
+                    })
+                    .collect();
+                tracing::warn!(
+                    draws = total / frames,
+                    dispatches = c.2 / frames,
+                    passes = ?top,
+                    "pass census per frame (VICTORY_PASS_CENSUS): draws by colour targets, depth and viewport"
+                );
+                c.1 = 0;
+                c.2 = 0;
+            }
+        }
+        if compute {
+            c.2 += 1;
+            return;
+        }
+        let colour = self.targets.iter().filter(|&&t| t != 0).count() as u8;
+        let (w, h) = self.viewports.first().map_or((0, 0), |v| (v.Width as u32, v.Height as u32));
+        *c.3.entry((colour, self.depth != 0, w, h)).or_insert(0) += 1;
+    }
+
     fn roots_ref(&self, compute: bool) -> &Vec<Root> {
         if compute {
             &self.compute
@@ -5342,4 +5390,10 @@ fn choose_texture_span(
         return fixed;
     }
     fixed.min(std::time::Duration::from_millis(if due > threshold { load.max(1) } else { steady.max(1) }))
+}
+
+/// `VICTORY_PASS_CENSUS=1`: [`DrawState::pass_census`].
+fn pass_census_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PASS_CENSUS").is_some_and(|v| v == "1"))
 }
