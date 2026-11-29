@@ -4,7 +4,11 @@
 #   ... -Mode calidad                              sharper textures, slightly larger scene (slower)
 #   ... -More @{VICTORY_TEXTURE_MAX_DIM='1024'}    add or override any VICTORY_ switch
 param(
-    [string]$GameDir = 'C:\Users\snaxk\Desktop\mi propia copia de gta 6',
+    [string]$GameDir = 'C:\Users\snaxk\Desktop\GTA6.Xbox.v1.0.2.1-CYBERLEEK',
+    # The game's own motion blur (its settings.xml in the save data, not the dump): off unless -MotionBlur.
+    [switch]$MotionBlur,
+    # Lighting of the laptop runs before the upstream v5.1/v5.2 lighting: -LuzVieja.
+    [switch]$LuzVieja,
     [hashtable]$More = @{},
     [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento',
     # Samples the busiest threads' stacks every 20 ms from 2 to 6 minutes in (VICTORY_PROFILE), into
@@ -39,7 +43,9 @@ if (-not $env:VICTORY_LOG) { $env:VICTORY_LOG = 'warn,victory_gpu::host=info,vic
 # 0.4 of 1080p = 768x432 3D scene: less GPU time per frame and smaller render targets (1.36 GB at 0.5).
 # Measured: 1/3 (run 7, 22:02) gave the same 11-12 fps and 94-100% busy card as 0.4 (run 6) in the same
 # cell, so the GPU time is not pixels: 0.4 stays.
-if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = $(if ($Mode -eq 'calidad') { '0.5' } else { '0.4' }) }
+# 2026-11-29: 0.5 in both modes (upstream v5: 960x540 scene, menus/UI at 1080p, own upscaler + CAS sharpen
+# 0.55 from Play-4GB-VRAM.cmd). 0.4 cost the same fps here, so the sharper picture is nearly free.
+if (-not $env:VICTORY_RENDER_SCALE) { $env:VICTORY_RENDER_SCALE = '0.5' }
 # 6 GB card (5.15 GB budget): run 3 had 4.78 GB on the card and 6.8 GB spilled to shared memory with the
 # launcher's 94% texture room, so frames stalled on PCIe reads. Keep textures to 75% and reserve what the
 # render targets measured (~1.07 GB) plus headroom.
@@ -58,23 +64,11 @@ $laptop = @{
     # ~6 to ~11 fps (run 6). Run 7: still 4.5 GB shared and the card busy regardless of resolution, with
     # buffers capped at 791 MB: 1280 MB. The 80% room above counts them, so textures make way.
     VICTORY_CARD_BUFFERS_MB          = '1280'
-    # Haze / washed-out bloom / floating light blobs: the 4GB launcher scatters 2x the light in the air and
-    # lets the ambient stand-in feed on itself. 1x air and a single bounce.
-    VICTORY_AMBIENT_AIR              = '0.35'
-    VICTORY_AMBIENT_ONCE             = '0'  # run 10 (00:13): walls black with one bounce; the stand-in's light bounces again
-    # Run 7 video (22:05): still a white veil in the restaurant and "Nine months ago", and a grey wash
-    # everywhere. AIR above caps the fog the sky-lit probes put in rooms (1.0 was still a veil). The 4GB
-    # launcher also lifts every shadow in the final picture (SHADOW_LIFT 1.2) and boosts the ambient
-    # estimate 1.4x with a 1.2 floor. Run 8 (22:21) with 0.5 lift, 1.0 and a 0.8 floor: the cell went
-    # dark red. The launcher's ambient is back; only the final shadow lift stays a little lower.
-    VICTORY_SHADOW_LIFT              = '1.0'
-    VICTORY_AMBIENT                  = '1.4'
-    VICTORY_AMBIENT_FLOOR            = '1.2'
-    # ambient.rs (this build): the estimate toward grey and bright texels capped lower, the title's own
-    # probe light at most 1.5x the estimate. Screenshots 02:04 vs 01:57: no orange patches on the walls.
+    # Lighting (2026-11-29): the user's interiors stayed dark and reddish with the laptop values below
+    # (-LuzVieja). Default now = upstream v5.1/v5.2 lighting from Play-4GB-VRAM.cmd (AMBIENT 1.0, FLOOR 0.05,
+    # ONCE 1, SHADE 0.5,0.5, AIR 2.0, MOST 3, SPECULAR 1.0, SHADOW_LIFT 0.8), plus NEUTRAL 0.6 (estimate
+    # pulled toward grey: less red/orange cast on walls).
     VICTORY_AMBIENT_NEUTRAL          = '0.6'
-    VICTORY_AMBIENT_LAMP             = '4'
-    VICTORY_AMBIENT_MOST             = '1.5'
     # Upstream 99099e9 changed these three defaults in Play-4GB-VRAM.cmd (and 1d3507c had reverted them
     # "to restore full scene rendering"). Pinned to what every laptop run so far was measured with.
     VICTORY_CARD_AWAKE               = '1'
@@ -112,6 +106,20 @@ if ($Mode -eq 'calidad') {
     # Sharper textures and a 960x540 scene. Textures compete with the buffers above for VRAM.
     $laptop.VICTORY_TEXTURE_MAX_DIM = '1024'
     $laptop.VICTORY_TEXTURE_MAX_DIM_AUX = '512'
+}
+if ($LuzVieja) {
+    # Laptop lighting of 2026-11-28 (runs 7-10): 0.35 air against haze, no single bounce, 1.4 ambient over a
+    # 1.2 floor, shadow lift 1.0, lamp cap 4, title probe light at most 1.5x the estimate.
+    $laptop.VICTORY_AMBIENT_AIR = '0.35'; $laptop.VICTORY_AMBIENT_ONCE = '0'; $laptop.VICTORY_SHADOW_LIFT = '1.0'
+    $laptop.VICTORY_AMBIENT = '1.4'; $laptop.VICTORY_AMBIENT_FLOOR = '1.2'; $laptop.VICTORY_AMBIENT_LAMP = '4'; $laptop.VICTORY_AMBIENT_MOST = '1.5'
+}
+# Motion blur is the game's own option (save data settings.xml, title 7952987A), not a layer switch.
+$gameSettings = Join-Path $env:LOCALAPPDATA 'VIctory\data\7952987A\storage\settings\settings.xml'
+if (Test-Path $gameSettings) {
+    $want = $(if ($MotionBlur) { 'true' } else { 'false' })
+    $xml = [IO.File]::ReadAllText($gameSettings)
+    $new = $xml -replace '<motionBlur value="(true|false)" />', "<motionBlur value=`"$want`" />"
+    if ($new -ne $xml) { [IO.File]::WriteAllText($gameSettings, $new, [Text.UTF8Encoding]::new($false)); Write-Host "Motion blur: $want" -ForegroundColor Cyan }
 }
 foreach ($k in $laptop.Keys) { if (-not (Test-Path "Env:$k")) { Set-Item "Env:$k" $laptop[$k] } }
 foreach ($k in $More.Keys) { Set-Item "Env:$k" $More[$k] }
