@@ -5,25 +5,43 @@ Fork de [vix0e0e/VIctory-LITE](https://github.com/vix0e0e/VIctory-LITE) (con la 
 ## Cómo jugar
 
 1. Compila una vez: `cargo build --release -p victory`
-2. Haz doble clic en `Jugar-Laptop.cmd`, o ejecuta `powershell -ExecutionPolicy Bypass -File .\Play-Laptop.ps1`.
+2. Haz doble clic en **`Jugar.cmd`**. Es el único archivo para jugar.
+   - La primera vez con cada versión nueva de `victory.exe`, precarga sola todos los shaders y pipelines (como VIctory-NVIDIA) y luego abre el juego. Las siguientes veces abre directo.
    - Carpeta del juego por defecto: `Escritorio\mi copia de gta6`. Para usar otra: `-GameDir "D:\MiCopia"`.
-   - Opciones:
-     - `-LuzVieja`: la iluminación anterior de la laptop.
+   - Opciones, desde PowerShell (`.\Jugar.cmd -Opcion`):
+     - `-Mode calidad`: escena a 960x540 en vez de 768x432 (más nítida, más lenta).
+     - `-EfectosCompletos`: más efectos de luz (más lento).
+     - `-LuzAnterior`: la imagen anterior de la laptop.
      - `-MotionBlur`: deja el motion blur del juego.
-     - `-Mode calidad`: texturas de 1024 px.
-     - `-Perfil`: mide el uso del procesador.
-     - `-More @{VICTORY_X='1'}`: cualquier otro ajuste.
-3. Cada partida guarda `logs\run-<hora>.log` con los FPS y el uso de memoria de cada segundo.
+     - `-Precargar` / `-SinPrecarga`: repetir u omitir la precarga.
+     - `-Perfil`: mide el uso del procesador (necesita la compilación con `--features diagnostics` en `target-diag`).
+     - `-Mostrar`: muestra los ajustes que se van a usar, sin abrir el juego.
+     - `-More 'VICTORY_X=1;VICTORY_Y=0'`: cualquier otro ajuste.
+3. Cada partida guarda `logs\run-<hora>.log` con los FPS y el uso de memoria de cada segundo. Con **F3** se ve el panel de rendimiento dentro del juego.
+
+## Novedades (29-11-2026)
+
+* **Un solo lanzador**, `Jugar.cmd`. Se quitaron `Jugar-Laptop.cmd`, `Jugar-SinReflejos.cmd`, `Jugar-Lejania-Corta.cmd`, `Jugar-ComoNvidia.cmd` y los `Precargar-*.cmd`.
+* **Precarga automática como VIctory-NVIDIA**: traduce todos los shaders (`victory shaders`) y guarda los pipelines de carga y los lentos en la librería de pipelines del controlador (`victory warm --used --library`, portado de VIctory-NVIDIA). Se repite sola cuando cambia el ejecutable.
+* **Imagen de VIctory-NVIDIA por defecto**: ambiente 0.8, aire 1, sin reflejos falsos, sin realce de sombras ni nitidez extra, y `NAN_SCRUB` contra las manchas negras. Se mantienen los 48 pasos pesados saltados: con solo los 2 de NVIDIA bajaba a 6-7 FPS en el balcón, contra 9 FPS así.
+* **Menos tirones** (`VICTORY_PASSES_HOT=1`, portado de VIctory-NVIDIA): los hilos ayudantes se despiertan al empezar cada cuadro. En el balcón, 3 minutos por prueba: sin él, unos 136 ms por cuadro y un tirón de 1 segundo; con él, 106-125 ms y el peor tirón de 0.2-0.26 s. Se apaga con `-More 'VICTORY_PASSES_HOT=0'`.
+* **Herramientas para medir**:
+  * `VICTORY_PASS_CENSUS=1` cuenta los dibujos por tipo de pase (gbuffer, sombras, profundidad...) cada 60 cuadros.
+  * `-Perfil` acepta una ventana propia: `$env:VICTORY_PROFILE='200,440,20'` mide de los 200 a los 440 segundos.
+* **Probado y descartado**:
+  * `-Lejania media|corta` cambia `lodScale`, `grassLod` y `smallCullThreshold` en `settings.xml`, pero el juego los ignora: mismos dibujos en la calle.
+  * `VICTORY_DRIVER_BACKGROUND_CALM=1|2` (apagado): el controlador de NVIDIA ocupa 4 núcleos recompilando shaders todo el tiempo. Mandarlos a los núcleos lentos no subió los FPS. El apagado oficial (`VICTORY_D3D12_BACKGROUND=0`) solo funciona con el modo desarrollador de Windows.
 
 ## Mejoras frente a VIctory LITE
 
-### Lanzador para laptop (`Play-Laptop.ps1`, `Jugar-Laptop.cmd`)
+### Lanzador para laptop (`Play-Laptop.ps1`, abierto por `Jugar.cmd`)
 * Usa `Play-4GB-VRAM.cmd` sin cambiarlo y le pone encima valores para la laptop. Cada valor se midió en una partida con registro, y el motivo está comentado en el script.
 * Obliga a `victory.exe` a usar la tarjeta NVIDIA: lo configura en las preferencias de gráficos de Windows, y además `host.rs` elige la GPU de alto rendimiento. Así nunca corre en la Intel integrada.
 * Antes de jugar, avisa si hay programas pesados abiertos, si el archivo de paginación está en un disco duro y no en un SSD, o si `TdrDelay` está bajo.
 * **Apaga el motion blur** del juego desde su `settings.xml` en los datos de guardado. Nunca toca el volcado del juego.
-* La escena se dibuja a 960x540 (`RENDER_SCALE=0.5`), con la interfaz a 1080p, reescalado propio y nitidez CAS.
-* Usa la iluminación de la v5.2 más `VICTORY_AMBIENT_NEUTRAL=0.6`, para quitar el tono rojizo de los interiores.
+* La escena se dibuja a 768x432 (`RENDER_SCALE=0.4`, modo rendimiento) o a 960x540 (`-Mode calidad`), con la interfaz a 1080p.
+* La iluminación por defecto es la de VIctory-NVIDIA (ver Novedades). `-LuzAnterior` vuelve a la de la v5.2 con `VICTORY_AMBIENT_NEUTRAL=0.6`.
+* No abre el juego si ya hay otro `victory.exe` corriendo.
 
 ### Menos cierres por falta de memoria con 16 GB de RAM
 * **Guardia de memoria compartida** (`VICTORY_SHARED_GUARD_PERCENT`, 75 en la laptop). Frena las subidas de datos y espera a que la tarjeta termine los cuadros pendientes antes de que la memoria compartida de la GPU se llene. Esa era la causa de los cierres "device removed", medidos con 6.8 a 7.1 de 7.4 GB usados. Funciona junto con la guardia de la v5.2 (80/88 %).
@@ -54,7 +72,8 @@ Fork de [vix0e0e/VIctory-LITE](https://github.com/vix0e0e/VIctory-LITE) (con la 
 * `VICTORY_PIPELINE_X_DUMP` y `VICTORY_PIPELINE_X_SAVE=<carpeta>` guardan estos registros para investigarlos.
 
 ### Límites conocidos
-* En esta laptop el juego está limitado por el procesador: unos 10 a 19 FPS, porque la mayor parte del cuadro se va en preparar los comandos.
+* En esta laptop el juego está limitado por el procesador: unos 7 a 15 FPS en el mundo abierto según cuánto se dibuje. Preparar cada cuadro toma unos 85 ms, repartidos en muchas piezas chicas, y la tarjeta espera unos 40 ms por cuadro.
+* Pendiente de arreglar: interiores muy oscuros de noche, manchas negras y bordes pixelados en autos y pisos, "nieve" blanca en vidrios y en la ducha, bordes pixelados de árboles y cables.
 * Algunos shaders de cómputo wave64 todavía no se pueden pasar a wave32 de NVIDIA.
 
 ---
