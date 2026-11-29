@@ -489,13 +489,29 @@ fn sweep() {
     }
 }
 
+/// Whether spare scratch chunks are let go only in an emergency
+/// (`VICTORY_SPARE_TRIM_CRITICAL=1`; else under any memory pressure).
+fn spare_trim_critical() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SPARE_TRIM_CRITICAL").is_some_and(|v| v == "1"))
+}
+
 fn sweep_now() {
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
     let pressured = crate::residency::pressured();
     if pressured {
-        trim_spare_chunks();
+        // `VICTORY_SPARE_TRIM_CRITICAL=1`: spare scratch chunks (at most
+        // `VICTORY_SCRATCH_SPARE_MB`, 32 MB on the laptop) go only in a commit
+        // or shared-memory emergency. On a 16 GB laptop the pressure, on at
+        // 3 GB of free RAM and off again at 5, stayed on the whole session
+        // (run 20261129-031123), so every sweep let them go and the lists
+        // made new upload buffers, each made resident (profile: about 5% of
+        // the submitting thread and 2-3% of the recording threads).
+        if !spare_trim_critical() || crate::residency::critical_commit() {
+            trim_spare_chunks();
+        }
         if crate::residency::critical_commit() {
             bury_now(FINISHED.load(Ordering::Acquire));
         }

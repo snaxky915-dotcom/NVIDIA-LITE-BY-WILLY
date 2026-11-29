@@ -97,6 +97,10 @@ $laptop = @{
     # loading, but run 021441 still built 100-600 pipelines in its first minutes in the world (1.6-5 fps).
     # The pipeline book lists them so Precargar-Shaders.cmd (victory warm --used) can make them before a run.
     VICTORY_PIPELINE_BOOK            = '1'
+    # Profile 20261129-031123: RAM "pressure" (on at 3 GB free, off at 5) stays on all session here, and each
+    # sweep threw away the 32 MB of spare list scratch, so lists made new upload buffers all the time (~5% of
+    # the submitting thread). Now they go only in a real emergency. Back: -More @{VICTORY_SPARE_TRIM_CRITICAL='0'}
+    VICTORY_SPARE_TRIM_CRITICAL      = '1'
     VICTORY_WINDOW_KB                = '256'
     VICTORY_WINDOW_TAILS             = '1'
     # Resizable BAR is on here (nvidia-smi: BAR1 8192 MiB > 6 GB of VRAM): up to 1 GB of windows go to card
