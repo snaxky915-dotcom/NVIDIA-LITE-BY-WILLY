@@ -148,6 +148,10 @@ $laptop = @{
     # spot, 3 min each: with it 106/125 ms per frame at 3-5k draws and worst second 202/264 ms; without
     # it 136 ms and worst 1017 ms. Back: -More 'VICTORY_PASSES_HOT=0'
     VICTORY_PASSES_HOT               = '1'
+    # Six pass helpers instead of the default four (16 logical CPUs / 4). Balcony, same spot, 3 min each,
+    # 4-6k draws: six 114 ms per frame, worst second 132 ms; four 119 ms, worst 260 ms (2026-11-29).
+    # Back: -More 'VICTORY_WIDE_THREADS=4'
+    VICTORY_WIDE_THREADS             = '6'
     VICTORY_WINDOW_KB                = '256'
     VICTORY_WINDOW_TAILS             = '1'
     # Resizable BAR is on here (nvidia-smi: BAR1 8192 MiB > 6 GB of VRAM): up to 1 GB of windows go to card
@@ -224,7 +228,7 @@ if ($Mostrar) {
 $runnerExe = $(if ($env:VICTORY_RUNNER) { $env:VICTORY_RUNNER } else { Join-Path $PSScriptRoot 'target\release\victory.exe' })
 if (-not $env:VICTORY_CACHE_DIR) { $env:VICTORY_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'VIctory\cache-pareto' }
 $markDir = Join-Path $env:LOCALAPPDATA 'VIctory\warmed-laptop'
-$markKey = (Get-FileHash $runnerExe -Algorithm SHA256).Hash.Substring(0, 16) + '-scrub' + $(if ($env:VICTORY_NAN_SCRUB -eq '1') { '1' } else { '0' })
+$markKey = (Get-FileHash $runnerExe -Algorithm SHA256).Hash.Substring(0, 16) + '-scrub' + $(if ($env:VICTORY_NAN_SCRUB -eq '1') { '1' } else { '0' }) + '-early' + $(if ($env:VICTORY_EARLY_DEPTH -eq '1') { '1' } else { '0' })
 $mark = Join-Path $markDir $markKey
 if (-not $SinPrecarga -and ($Precargar -or -not (Test-Path $mark))) {
     Write-Host 'Precarga (solo la primera vez con esta version y estos shaders): traduciendo shaders y armando pipelines. Luego arranca el juego solo.' -ForegroundColor Yellow
