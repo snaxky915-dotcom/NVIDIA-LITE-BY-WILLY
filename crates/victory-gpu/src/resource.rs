@@ -2228,12 +2228,13 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
     {
         return;
     }
-    let [budget, used, _, shared] = memory.unwrap_or_default();
+    let [budget, used, shared_budget, shared] = memory.unwrap_or_default();
     let filled_mb = KINDS[1].load(Relaxed) >> 20;
     let total_tex_mb = HOST_TEXTURES[1].load(Relaxed) >> 20;
     let targets_mb = total_tex_mb.saturating_sub(filled_mb);
     let [pool_tex_mb, pool_free_mb, pool_stage_mb] = crate::pool::block_mib();
     let card_buf_mb = crate::shadow::live_span_bytes() >> 20;
+    let shadow_live_mb = crate::shadow::live_bytes() >> 20;
     let card_before_mb = crate::shadow::card_before_bytes() >> 20;
     let scratch_mb = crate::host::ALIVE[2].load(Relaxed) >> 20;
     // Upload memory lists hold until they are reset (`HostList::upload`:
@@ -2257,6 +2258,8 @@ fn log_vram_stats(memory: Option<[u64; 4]>) {
         vram_mb = used >> 20,
         budget_mb = budget >> 20,
         shared_mb = shared >> 20,
+        shared_budget_mb = shared_budget >> 20,
+        shadow_live_mb,
         filled_tex_mb = filled_mb,
         targets_mb,
         pool_tex_mb,

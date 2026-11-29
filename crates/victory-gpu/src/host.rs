@@ -496,12 +496,16 @@ fn sweep_now() {
     let pressured = crate::residency::pressured();
     if pressured {
         trim_spare_chunks();
+        if crate::residency::critical_commit() {
+            bury_now(FINISHED.load(Ordering::Acquire));
+        }
     }
     let incremental = sweep_async() && !pressured;
     crate::pool::room(host().and_then(|h| h.video_memory()));
     if incremental { std::thread::yield_now(); }
     crate::pipeline::trim_library();
     if incremental { std::thread::yield_now(); }
+    crate::shadow::trim_snapshot_pool();
     crate::shadow::let_go_idle();
     if incremental { std::thread::yield_now(); }
     crate::texture::let_go_idle();
@@ -567,8 +571,28 @@ fn bury_async() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_BURY_ASYNC").is_none_or(|v| v != "0"))
 }
 
+/// Emergency WDDM SHARED / commit reclaim when an allocation or command list
+/// hits `E_OUTOFMEMORY`, throttled so concurrent callers don't spin.
+fn emergency_reclaim() {
+    static LAST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = coarse_ms();
+    let last = LAST_MS.load(Ordering::Relaxed);
+    if now < last + 250
+        || LAST_MS
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+    bury_now(FINISHED.load(Ordering::Acquire));
+    trim_spare_chunks();
+    crate::shadow::trim_snapshot_pool();
+    crate::pool::room(host().and_then(|h| h.video_memory()));
+}
+
 fn bury_now(finished: u64) {
-    let finished = finished.saturating_sub(bury_lag());
+    let lag = if crate::residency::critical_commit() { 0 } else { bury_lag() };
+    let finished = finished.saturating_sub(lag);
     let done: Vec<(u64, Retired)> = {
         let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
         let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
@@ -1322,7 +1346,7 @@ const BATCHES: u32 = 8;
 /// A host command list and its allocator, always used together.
 pub(crate) struct HostList {
     allocator: ID3D12CommandAllocator,
-    pub(crate) list: ID3D12GraphicsCommandList,
+    pub(crate) list: rec::Rec,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Upload memory for data the list's draws make (expanded vertices),
@@ -2088,6 +2112,24 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
     })
 }
 
+/// Optional limit for scratch chunks not owned by any command list (`VICTORY_SCRATCH_SPARE_MB`).
+fn scratch_spare_limit() -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        std::env::var("VICTORY_SCRATCH_SPARE_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mb| mb.min(1024) << 20)
+    });
+    let normal = if keep_freed() && !crate::residency::limited_host_ram() {
+        SPARE_KEPT
+    } else {
+        SPARE_MOST
+    };
+    let limit = asked.unwrap_or(normal);
+    if crate::residency::pressured() { limit.min(SPARE_MOST) } else { limit }
+}
+
 /// A list is done with `chunks` (it was reset after its submissions ran,
 /// or dropped): kept for the next list, or freed past [`SPARE_MOST`] and
 /// without the pool.
@@ -2100,12 +2142,7 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
             let back = if scratch_pool() {
-                let limit = if keep_freed() && !crate::residency::limited_host_ram() {
-                    SPARE_KEPT
-                } else {
-                    SPARE_MOST
-                };
-                spare.give(chunk, size, limit)
+                spare.give(chunk, size, scratch_spare_limit())
             } else {
                 Some(chunk)
             };
@@ -3853,6 +3890,7 @@ mod card_steps;
 pub(crate) mod indirects;
 mod panel;
 mod place;
+pub(crate) mod rec;
 mod send;
 pub(crate) use send::{goes_as_words, words_under};
 #[cfg(feature = "diagnostics")]
@@ -4260,7 +4298,7 @@ impl Host {
             }
             Ok(HostList {
                 allocator,
-                list,
+                list: rec::Rec::new(list),
                 deferred: Mutex::default(),
                 scratch: Mutex::default(),
                 states: Mutex::default(),
@@ -6875,7 +6913,7 @@ impl HostList {
         };
         // SAFETY: the prelude is not executing (every submission is waited
         // for); the textures are live.
-        let recorded = unsafe {
+        let record_prelude = || unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(allocator, None)?;
                 if !to_copy.is_empty() {
@@ -6890,6 +6928,15 @@ impl HostList {
                 list.Close()
             })
         };
+        let mut recorded = record_prelude();
+        if let Err(ref e) = recorded
+            && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY
+        {
+            crate::residency::allocation_error(e);
+            emergency_reclaim();
+            crate::shadow::let_go_idle();
+            recorded = record_prelude();
+        }
         if let Err(e) = recorded {
             fail(format_args!("a host state prelude did not record ({e})"));
         }
@@ -8791,6 +8838,9 @@ impl Host {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
                 crate::residency::allocation_error(&e);
+                if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+                    emergency_reclaim();
+                }
                 tracing::warn!(error = %e, size, "no upload buffer");
                 None
             }
@@ -8907,6 +8957,7 @@ impl Meter {
         late_line(frames);
         crate::queue::behind_line(frames);
         card_clock_line(frames, ms);
+        rec::line(frames);
         #[cfg(feature = "diagnostics")]
         spans::line(frames);
         crate::shadow::back_line(frames);
@@ -9676,6 +9727,10 @@ impl Host {
         match made {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
+                crate::residency::allocation_error(&e);
+                if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+                    emergency_reclaim();
+                }
                 tracing::warn!(error = %e, size, "no shared buffer");
                 None
             }

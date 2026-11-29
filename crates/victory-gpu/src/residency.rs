@@ -1,4 +1,4 @@
-﻿//! Host-memory admission for speculative texture work and reusable upload storage.
+//! Host-memory admission for speculative texture work and reusable upload storage.
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -6,6 +6,8 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 static PRESSURED: AtomicBool = AtomicBool::new(false);
+static SHARED_PRESSURED: AtomicBool = AtomicBool::new(false);
+static SHARED_CRITICAL: AtomicBool = AtomicBool::new(false);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn memory_status() -> Option<MEMORYSTATUSEX> {
@@ -84,7 +86,7 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
 /// whenever `admit_texture_pass` is true).
 pub(crate) fn allow_staging_growth(bake: bool) -> bool {
     let now = crate::host::coarse_ms();
-    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || (!bake && SHARED_CRITICAL.load(Ordering::Relaxed)) {
+    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || (!bake && shared_critical()) {
         return false;
     }
     has_growth_reserve(sample_commit(now), bake)
@@ -104,8 +106,9 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 }
 
 /// Whether the PC memory shared with the card is near the budget the system
-/// gives this process for it ([`shared_near_budget`]).
-static SHARED_CRITICAL: AtomicBool = AtomicBool::new(false);
+/// gives this process for it ([`shared_near_budget`]); the laptop guard,
+/// lower than upstream's [`SHARED_CRITICAL`] (88%).
+static SHARED_GUARD: AtomicBool = AtomicBool::new(false);
 
 /// Shared-memory share of its budget, in percent, past which uploads are
 /// throttled as in a commit emergency (`VICTORY_SHARED_GUARD_PERCENT`, 85;
@@ -134,17 +137,17 @@ fn shared_near_budget(was: bool, used: u64, budget: u64, percent: u64) -> bool {
 
 /// Whether shared memory is past its guard ([`shared_near_budget`]).
 pub(crate) fn shared_critical() -> bool {
-    SHARED_CRITICAL.load(Ordering::Relaxed)
+    SHARED_GUARD.load(Ordering::Relaxed) || SHARED_CRITICAL.load(Ordering::Relaxed)
 }
 
 fn refresh_shared() {
     let Some([_, [budget, used, ..]]) = crate::host::host().and_then(|h| h.video_memory_groups()) else {
         return;
     };
-    let was = SHARED_CRITICAL.load(Ordering::Relaxed);
+    let was = SHARED_GUARD.load(Ordering::Relaxed);
     let now = shared_near_budget(was, used, budget, shared_guard_percent());
     if now != was {
-        SHARED_CRITICAL.store(now, Ordering::Relaxed);
+        SHARED_GUARD.store(now, Ordering::Relaxed);
         if now {
             tracing::warn!(
                 shared_mib = used >> 20,
@@ -157,13 +160,37 @@ fn refresh_shared() {
     }
 }
 
+fn next_shared_pressure(was_pressured: bool, was_critical: bool, shared_budget: u64, shared_used: u64) -> (bool, bool) {
+    if shared_budget == 0 {
+        return (false, false);
+    }
+    let pct = (u128::from(shared_used) * 100 / u128::from(shared_budget)) as u64;
+    let critical = if was_critical { pct >= 82 } else { pct >= 88 };
+    let pressured = critical || if was_pressured { pct >= 72 } else { pct >= 80 };
+    (pressured, critical)
+}
+
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
     refresh_shared();
+    if let Some([_, _, shared_budget, shared_used]) = crate::host::host().and_then(|h| h.video_memory()) {
+        let was_sp = SHARED_PRESSURED.load(Ordering::Relaxed);
+        let was_sc = SHARED_CRITICAL.load(Ordering::Relaxed);
+        let (sp, sc) = next_shared_pressure(was_sp, was_sc, shared_budget, shared_used);
+        SHARED_PRESSURED.store(sp, Ordering::Relaxed);
+        SHARED_CRITICAL.store(sc, Ordering::Relaxed);
+        if sc && !was_sc {
+            tracing::warn!(
+                shared_mb = shared_used >> 20,
+                shared_budget_mb = shared_budget >> 20,
+                "WDDM shared GPU memory critical (>=85%): trimming pools and flushing retired buffers"
+            );
+        }
+    }
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
-    let was = pressured();
+    let was = PRESSURED.load(Ordering::Relaxed);
     let pressure = next_pressure(was, physical, commit);
     if pressure != was {
         PRESSURED.store(pressure, Ordering::Relaxed);
@@ -192,14 +219,17 @@ pub(crate) fn headroom() -> Option<u64> {
 
 pub(crate) fn pressured() -> bool {
     PRESSURED.load(Ordering::Relaxed)
+        || SHARED_PRESSURED.load(Ordering::Relaxed)
+        || shared_critical()
 }
 
-/// True when OS commit headroom is critically low (< 1.5 GiB) or an allocation
-/// just failed with `E_OUTOFMEMORY`, requiring emergency throttling.
+/// True when OS commit headroom is critically low (< 1.5 GiB), WDDM shared GPU
+/// memory is >= 85% of budget, or an allocation just failed with `E_OUTOFMEMORY`,
+/// requiring emergency throttling.
 pub(crate) fn critical_commit() -> bool {
     let now = crate::host::coarse_ms();
     now < RETRY_UPLOAD_AT.load(Ordering::Relaxed)
-        || SHARED_CRITICAL.load(Ordering::Relaxed)
+        || shared_critical()
         || sample_commit(now) < 1536 * MIB
 }
 
