@@ -12,7 +12,7 @@ param(
     [switch]$LuzVieja,
     [hashtable]$More = @{},
     [ValidateSet('rendimiento', 'calidad')][string]$Mode = 'rendimiento',
-    # Samples the busiest threads' stacks every 20 ms from 2 to 6 minutes in (VICTORY_PROFILE), into
+    # Samples the busiest threads' stacks every 20 ms from 5 to 15 minutes in (past the load, in the world) (VICTORY_PROFILE), into
     # logs\profile-<time>.txt, to find where the ~50 ms of CPU "preparing" per frame goes. Costs a few fps meanwhile.
     [switch]$Perfil
 )
@@ -144,8 +144,8 @@ New-Item -ItemType Directory -Force logs | Out-Null
 $log = Join-Path $PSScriptRoot ('logs\run-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
 $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
 if ($Perfil) {
-    $env:VICTORY_PROFILE = '120,360,20,' + ($log -replace '\\run-(\d+-\d+)\.log$', '\profile-$1.txt')
-    Write-Host "Perfil: de 2 a 6 minutos -> $env:VICTORY_PROFILE" -ForegroundColor Cyan
+    $env:VICTORY_PROFILE = '300,900,20,' + ($log -replace '\\run-(\d+-\d+)\.log$', '\profile-$1.txt')
+    Write-Host "Perfil: de 5 a 15 minutos -> $env:VICTORY_PROFILE" -ForegroundColor Cyan
 }
 $writer.WriteLine("# mode: $Mode" + $(if ($Perfil) { " profile: $env:VICTORY_PROFILE" } else { '' }))
 $writer.WriteLine('# extra: ' +(($More.GetEnumerator() | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
