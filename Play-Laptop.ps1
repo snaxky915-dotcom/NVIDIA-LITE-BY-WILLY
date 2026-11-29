@@ -8,7 +8,8 @@
 #   ... -Mostrar        print the settings and exit without starting the game
 #   ... -Lejania corta  shorter draw distance (game's lodScale / grassLod / smallCullThreshold); media; normal = default
 #   ... -SinNieve       game's manualMipBias -1.5 -> 0 (white specks test)
-#   ... -ComoNvidia     lighting/picture settings of VIctory-NVIDIA (NaN scrub, no reflection stand-in, plain ambient)
+#   (default) picture as VIctory-NVIDIA (NaN scrub, no reflection stand-in, plain ambient, no lift/CAS); -LuzAnterior: before
+#   ... -EfectosCompletos  only VIctory-NVIDIA's 2 pipelines left out (fuller light, ~30% more card time)
 param(
     # Default: "mi copia de gta6" on this user's Desktop; any other dump with -GameDir "<folder>".
     [string]$GameDir = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'mi copia de gta6'),
@@ -29,6 +30,10 @@ param(
     # Picture as VIctory-NVIDIA v2026.11.29.01 sets it (apps\victory\src\play.rs): NaN scrub (no black blobs at loads),
     # no reflection stand-in (green/purple patches), ambient 0.8 / air 1 and nothing else, no shadow lift or CAS.
     [switch]$ComoNvidia,
+    # The picture of the runs before 2026-11-29 10:00 (upstream lighting with shadow lift and CAS).
+    [switch]$LuzAnterior,
+    # Leave out only VIctory-NVIDIA's two pipelines instead of Play-4GB-VRAM.cmd's 48.
+    [switch]$EfectosCompletos,
     # Preload (as VIctory-NVIDIA's first start): before the game, every shader translated and the loading pipelines stored
     # in the library the game loads, once per victory.exe build and shader setting. -Precargar: again now; -SinPrecarga: skip.
     [switch]$Precargar,
@@ -169,6 +174,9 @@ if ($LuzVieja) {
     $laptop.VICTORY_AMBIENT_ONCE = '0'; $laptop.VICTORY_SHADOW_LIFT = '1.0'
     $laptop.VICTORY_AMBIENT = '1.4'; $laptop.VICTORY_AMBIENT_FLOOR = '1.2'; $laptop.VICTORY_AMBIENT_LAMP = '4'; $laptop.VICTORY_AMBIENT_MOST = '1.5'
 }
+# Default since my own A/B on 2026-11-29 (balcony at start, same spot): old picture 10 fps GPU 96 ms, hazy with blue
+# patches; NVIDIA picture with the 48 skips 9 fps GPU 82 ms, clean; with only NVIDIA's 2 skips 6-7 fps GPU 148 ms.
+$ComoNvidia = -not $LuzAnterior
 if ($ComoNvidia) {
     # VIctory-NVIDIA's play.rs: AMBIENT 0.8, AMBIENT_AIR 1, BVH_MISS 1, NAN_SCRUB 1, AMBIENT_SPECULAR off; every other
     # ambient knob at the code's own default (ONCE 0, FLOOR 0, SHADE 1,0.6, MOST 4, NEUTRAL 0, LAMP 20), no composer
@@ -181,7 +189,7 @@ if ($ComoNvidia) {
     # VIctory-NVIDIA leaves out only these two (face relocation, heat haze); Play-4GB-VRAM.cmd skips 46 more (the ray
     # traced light, probes, skinning): what they would have written is never written, a suspect of the white snow that
     # stayed with SPECULAR 0 / lift 0 / CAS 0 (run 052837). Costs card time.
-    $laptop.VICTORY_SKIP_PIPELINES = '02384a60fda6f2d0,731a39171b568298'
+    if ($EfectosCompletos) { $laptop.VICTORY_SKIP_PIPELINES = '02384a60fda6f2d0,731a39171b568298' }
 }
 # Motion blur is the game's own option (save data settings.xml, title 7952987A), not a layer switch.
 $gameSettings = Join-Path $env:LOCALAPPDATA 'VIctory\data\7952987A\storage\settings\settings.xml'
